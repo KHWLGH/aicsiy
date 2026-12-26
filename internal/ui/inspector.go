@@ -347,13 +347,13 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						myui.Row(c).FillWidth().AlignItems(myui.Stretch).Children(func() {
 							groupedSpecCell(c, cellPad, "meta-res", tr.SpecResolution, resStr, aspect, tr.CopyResTip, func() {
 								c.WriteClipboard(resStr)
-								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, resStr))
+								a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, resStr))
 							})
 							inspectorVertDivider(c)
 							groupedSpecCell(c, cellPad, "meta-mp", tr.SpecMegapixels, mpStr, orientBadge, tr.CopyPixelsTip, func() {
 								pxTxt := fmt.Sprintf("%d px", totalPx)
 								c.WriteClipboard(pxTxt)
-								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, pxTxt))
+								a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, pxTxt))
 							})
 						})
 
@@ -364,12 +364,12 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 							groupedSpecCell(c, cellPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, fmtTip, func() {
 								name := sc.name
 								c.WriteClipboard(name)
-								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
+								a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, name))
 							})
 							inspectorVertDivider(c)
 							groupedSpecCell(c, cellPad, "meta-color", tr.SpecColor, colorSpace, bitBadge, tr.ClickCopyValueTip, func() {
 								c.WriteClipboard(colorSpace)
-								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, colorSpace))
+								a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, colorSpace))
 							})
 						})
 
@@ -379,12 +379,12 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						myui.Row(c).FillWidth().AlignItems(myui.Stretch).Children(func() {
 							groupedSpecCell(c, cellPad, "meta-size", tr.SpecSize, sizeStr, bppBadge, tr.ClickCopyValueTip, func() {
 								c.WriteClipboard(sizeStr)
-								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, sizeStr))
+								a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, sizeStr))
 							})
 							inspectorVertDivider(c)
 							groupedSpecCell(c, cellPad, "meta-vram", tr.SpecMemory, vramStr, vramFmt, tr.ClickCopyValueTip, func() {
 								c.WriteClipboard(vramStr)
-								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, vramStr))
+								a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, vramStr))
 							})
 						})
 					})
@@ -439,7 +439,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 							} else {
 								rowKey = fmt.Sprintf("tech-row-%d", i)
 							}
-							infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+							a.infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
 						}
 					})
 				})
@@ -611,7 +611,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 										})
 										if tile.Clicked() {
 											c.WriteClipboard(t.val)
-											c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, t.val))
+											a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, t.val))
 										}
 									}
 								})
@@ -648,7 +648,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 									if pr.isGPS {
 										a.gpsCopyableRow(c, rowKey, pr.label, pr.val, rec.Meta.GPSLat, rec.Meta.GPSLon)
 									} else {
-										infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+										a.infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
 									}
 								}
 							})
@@ -686,7 +686,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 							})
 							if copyPathBtn.Clicked() {
 								c.WriteClipboard(physicalPath)
-								c.Toast(tr.ToastCopiedPath)
+								a.notify(c, tr.ToastCopiedPath)
 							}
 
 							revealTip := tr.MenuShowInFolder
@@ -822,13 +822,13 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch, d
 
 			if col.Clicked() {
 				c.WriteClipboard(sw.Hex)
-				c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, sw.Hex))
+				a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, sw.Hex))
 			}
 		}
 	})
 }
 
-func infoCopyableRow(c *myui.Context, key, label, value string, mono bool, tip, copiedFmt string) {
+func (a *AppUI) infoCopyableRow(c *myui.Context, key, label, value string, mono bool, tip, copiedFmt string) {
 	var fullTip string
 	if tip != "" {
 		fullTip = label + ": " + value + "\n" + tip
@@ -857,7 +857,7 @@ func infoCopyableRow(c *myui.Context, key, label, value string, mono bool, tip, 
 	})
 	if row.Clicked() {
 		c.WriteClipboard(value)
-		c.Toast(fmt.Sprintf(copiedFmt, value))
+		a.notify(c, fmt.Sprintf(copiedFmt, value))
 	}
 }
 
@@ -887,7 +887,7 @@ func (a *AppUI) gpsCopyableRow(c *myui.Context, key, label, value string, lat, l
 		})
 		if copyBtn.Clicked() {
 			c.WriteClipboard(value)
-			c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, value))
+			a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, value))
 		}
 
 		if mapURL != "" {
@@ -908,7 +908,7 @@ func (a *AppUI) gpsCopyableRow(c *myui.Context, key, label, value string, lat, l
 			if mapBtn.Clicked() {
 				if err := openExternalURL(mapURL); err != nil {
 					c.WriteClipboard(mapURL)
-					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, mapURL))
+					a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, mapURL))
 				}
 			}
 		}

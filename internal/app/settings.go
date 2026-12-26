@@ -24,9 +24,6 @@ const (
 
 const DefaultAccentHex = "#38BDF8"
 
-// MaxTriageFolders caps the number of quick-triage archive destination slots (1..9).
-const MaxTriageFolders = 9
-
 const (
 	MinUIScale     = 75
 	MaxUIScale     = 200
@@ -155,7 +152,6 @@ type Settings struct {
 	ArchiveCLIPath         string            `json:"archive_cli_path,omitempty"`   // Optional custom path to NanaZipC.exe or 7z.exe (empty = auto-detect)
 	ArchiveSpillQuotaMB    int               `json:"archive_spill_quota_mb,omitempty"` // Temp disk cache budget for solid archives [32..2048] MiB (default 256)
 	ArchiveEncoding        string            `json:"archive_encoding,omitempty"`   // Optional filename encoding override ("", "auto", "utf-8", "gb18030", "shift-jis", "big5", "euc-kr", "cp437")
-	TriageFolders          []string          `json:"triage_folders,omitempty"`     // Up to 9 quick-triage archive destination folders
 	MapProvider            string            `json:"map_provider,omitempty"`       // GPS map jump provider: "osm" (default), "google", "amap"
 	CropGrid               string            `json:"crop_grid,omitempty"`          // Persisted crop overlay grid: "thirds" (default), "golden", "spiral", "diag", "center", "none"
 	CustomCropRatio        string            `json:"custom_crop_ratio,omitempty"`  // Persisted custom aspect ratio text (e.g. "2.39:1")
@@ -333,31 +329,6 @@ func (s *Settings) Sanitize() {
 	if len(s.CustomCropRatio) > 32 {
 		s.CustomCropRatio = s.CustomCropRatio[:32]
 	}
-	if len(s.TriageFolders) > 0 {
-		seenDir := make(map[string]struct{}, len(s.TriageFolders))
-		cleanDirs := make([]string, 0, min(len(s.TriageFolders), MaxTriageFolders))
-		for _, raw := range s.TriageFolders {
-			d := strings.TrimSpace(raw)
-			if d == "" {
-				continue
-			}
-			d = filepath.Clean(d)
-			key := platform.PathKey(d)
-			if _, dup := seenDir[key]; dup {
-				continue
-			}
-			seenDir[key] = struct{}{}
-			cleanDirs = append(cleanDirs, d)
-			if len(cleanDirs) >= MaxTriageFolders {
-				break
-			}
-		}
-		if len(cleanDirs) == 0 {
-			s.TriageFolders = nil
-		} else {
-			s.TriageFolders = cleanDirs
-		}
-	}
 	if len(s.CustomColors) > 0 {
 		seenCol := make(map[string]struct{}, len(s.CustomColors))
 		cleanCol := make([]string, 0, min(len(s.CustomColors), 6))
@@ -446,9 +417,6 @@ func lockSettingsPath(key string) *sync.Mutex {
 
 func cloneSettings(cfg Settings) Settings {
 	cfg.CustomColors = append([]string(nil), cfg.CustomColors...)
-	if len(cfg.TriageFolders) > 0 {
-		cfg.TriageFolders = append([]string(nil), cfg.TriageFolders...)
-	}
 	if len(cfg.Keybindings) > 0 {
 		kb := make(map[string]string, len(cfg.Keybindings))
 		for k, v := range cfg.Keybindings {

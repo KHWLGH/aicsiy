@@ -35,7 +35,7 @@ aicsiy/
 ├── changelog/                 # 分版本与未发布双语更新日志正文 (<version>/{zh-CN,en-US}.md)
 ├── cmd/aicsiy/                # 程序入口、DLL 搜索路径加固、敏感临时文件清理、窗口生命周期、CLI 秒开、命名管道 IPC、JumpList 与 PE 资源 (.syso)
 ├── docs/
-│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 82 项快捷键
+│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 85 项快捷键
 │   ├── GUIDE.zh-CN.md         # 简体中文使用手册
 │   ├── DEVELOPMENT.md         # 英文技术架构、6 套着色器、安全加固、性能与构建指南
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
@@ -43,16 +43,16 @@ aicsiy/
 │   ├── PERFORMANCE.zh-CN.md   # 简体中文桌面版性能与画质复测报告
 │   └── screenshots/           # 21 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
-│   ├── app/                   # 状态机、异步目录水合 (LCMapStringEx)、零落盘会话挑片 (culling.go)、组合筛选语法、双图/2×2 四图对比、目录监听 (watcher.go)、配置与 82 项快捷键
+│   ├── app/                   # 状态机、异步目录水合 (LCMapStringEx)、组合筛选语法、双图对比、目录监听 (watcher.go)、配置与 85 项快捷键
 │   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 2 层嵌套展开 nested.go + CJK 多编码识别 encoding.go + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
 │   ├── cache/                 # 192 MiB RingCache (PrimaryFitOnDemand、对比槽位锁定 + 单活跃 L0)、原子时间戳惰性 LRU ThumbStore (ICC 同步)、Oklab 与 RGB/Parade 直方图引擎
 │   ├── decoder/               # 37 扩展名路由、WIC 线程池、RAW ABI v4 (Windows syscall + Unix purego)、UltraHDR/Apple GainMap (gainmap.go)、OpenEXR PIZ/B44/DWA、PSD 图层回退、BigTIFF、异步栅格/SVG 瓦片与 HDR 线性 Mipmap
 │   ├── editor/                # present/hdr_present/grade Kage 着色器 (8 色域 HSL、.cube LUT、点修、GPU 显示器 ICC 3D LUT)、12 工具标注 (含聚光灯)、自定义预设、EXIF 相框/水印、纯 Go VP8/VP8L WebP、真无损 JPEG DCT 与原地 EXIF 编辑
 │   ├── i18n/                  # 简体中文 / English 双语运行时词典
 │   ├── imgmeta/               # 零依赖 EXIF、GPS/海拔、IPTC/XMP 与 RAW 内嵌预览解析器
-│   ├── platform/              # DLL 加固、SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) 目录监听、LCMapStringEx 排序键、WCS/CoreGraphics/X11·colord ICC、WinRT/Vision/tesseract OCR、CUPS/多桌面壁纸、Unix 套接字单实例、纯 Go 二维码、最近打开、快捷归档、敏感临时文件覆零清理与官方直连更新器
+│   ├── platform/              # DLL 加固、SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) 目录监听、LCMapStringEx 排序键、WCS/CoreGraphics/X11·colord ICC、WinRT/Vision/tesseract OCR、CUPS/多桌面壁纸、Unix 套接字单实例、纯 Go 二维码、最近打开、敏感临时文件覆零清理与官方直连更新器
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map、ICC v4 mAB/mBA/mpet (icc_mpe.go) 与 33³ 四面体 3D LUT
-│   ├── ui/                    # 暗房 Fluent 2 亚克力界面、compareDiff 着色器、双图/四图对比、双页阅读、像素取色标尺、挑片/批处理/快捷归档/EXIF 编辑/OCR·QR 弹窗、12 工具标注与全窗六栏设置
+│   ├── ui/                    # 暗房 Fluent 2 亚克力界面、单行图库（筛选/排序下拉）、compareDiff 着色器、双图对比、双页阅读、拆分取色器/标尺、底部单槽克制 HUD 提示、批处理/EXIF 编辑/OCR·QR 弹窗、12 工具标注与全窗六栏设置
 │   └── wincom/                # 零 CGO COM 虚表封装与 System32 绝对路径 DLL 加载器 (wincom.DLL)
 ├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
 ├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB 与 20s 回退、macOS Metal & Linux OpenGL 16-bit/FP16 与硬件线性采样、SVG.ImageRegion、DropOnUploadEvictable、IDXGIDevice3::Trim()、内嵌 DXBC、WM_QUERYENDSESSION 优雅退出与原生高刷节拍)

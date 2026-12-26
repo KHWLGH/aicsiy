@@ -500,14 +500,14 @@ func TestWave1EdgeGlitchesAllCleared(t *testing.T) {
 	if !st.SlideshowPaused {
 		t.Fatal("expected slideshow to auto-pause when reaching last image with LoopNavigation=false")
 	}
-	if !tt.HasText(tr.ToastSlideshowFinished) {
-		t.Fatalf("expected slideshow finished toast %q; texts=%v", tr.ToastSlideshowFinished, tt.Texts())
+	if tt.HasText(tr.ToastSlideshowFinished) {
+		t.Fatalf("expected no noisy slideshow finished toast %q; texts=%v", tr.ToastSlideshowFinished, tt.Texts())
 	}
 	st.SlideshowActive = false
 	st.SlideshowPaused = false
 	tt.Frame()
 
-	// 3. Narrow Gallery (winW=900 < 980) exposes independent ↑/↓ sort direction toggle button!
+	// 3. Narrow Gallery (winW=900 < 1080) exposes compact Sort dropdown popover with Asc/Desc toggle!
 	uiApp.ToggleGallery()
 	tt.Frame()
 	prevMode := st.Settings.SortMode
@@ -516,12 +516,21 @@ func TestWave1EdgeGlitchesAllCleared(t *testing.T) {
 	if prevDesc {
 		wantArrow = "↓"
 	}
-	if err := tt.Click(wantArrow); err != nil {
-		t.Fatalf("expected independent narrow-gallery sort direction button %q: %v", wantArrow, err)
+	sortTrigger := tr.GallerySortBtn + " " + wantArrow
+	if err := tt.Click(sortTrigger); err != nil {
+		t.Fatalf("expected compact narrow-gallery sort button %q: %v", sortTrigger, err)
+	}
+	tt.Frame()
+	targetOrder := tr.SortDesc
+	if prevDesc {
+		targetOrder = tr.SortAsc
+	}
+	if err := tt.Click(targetOrder); err != nil {
+		t.Fatalf("expected sort popover order button %q: %v", targetOrder, err)
 	}
 	tt.Frame()
 	if st.Settings.SortMode != prevMode || st.Settings.SortDesc == prevDesc {
-		t.Fatalf("narrow gallery ↑/↓ button must toggle SortDesc without changing SortMode: mode=%v->%v desc=%v->%v",
+		t.Fatalf("narrow gallery sort popover order toggle must flip SortDesc without changing SortMode: mode=%v->%v desc=%v->%v",
 			prevMode, st.Settings.SortMode, prevDesc, st.Settings.SortDesc)
 	}
 	st.GalleryOpen = false

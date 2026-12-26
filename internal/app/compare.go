@@ -8,7 +8,7 @@ import (
 	"aicsiy/internal/platform"
 )
 
-// CompareLayout selects how Multi-Image Compare arranges its active slots.
+// CompareLayout selects how Dual-Image Compare arranges Slots A and B.
 type CompareLayout uint8
 
 const (
@@ -16,17 +16,14 @@ const (
 	CompareSplit
 	CompareTopBottom
 	CompareDiffHeatmap
-	CompareQuad
 )
 
-// CompareSlot identifies one image slot inside Compare workspace (A/B in dual mode, A/B/C/D in 2×2 quad mode).
+// CompareSlot identifies one image slot inside Dual-Image Compare (A or B).
 type CompareSlot uint8
 
 const (
 	CompareSlotA CompareSlot = iota
 	CompareSlotB
-	CompareSlotC
-	CompareSlotD
 )
 
 // CompareSlotState holds the path and independent viewport of a single compare slot.
@@ -35,7 +32,7 @@ type CompareSlotState struct {
 	Viewport Viewport
 }
 
-// CompareState tracks the read-only Dual/Quad-Image Compare view inside Inspect mode.
+// CompareState tracks the read-only Dual-Image Compare view inside Inspect mode.
 type CompareState struct {
 	Active     bool
 	Layout     CompareLayout
@@ -45,8 +42,6 @@ type CompareState struct {
 	SplitPos   float64
 	SlotA      CompareSlotState
 	SlotB      CompareSlotState
-	SlotC      CompareSlotState
-	SlotD      CompareSlotState
 }
 
 func newCompareViewport(base Viewport) Viewport {
@@ -62,8 +57,6 @@ func (s *State) clearCompareState() {
 	s.Compare.Active = false
 	s.Compare.SlotA.Path = ""
 	s.Compare.SlotB.Path = ""
-	s.Compare.SlotC.Path = ""
-	s.Compare.SlotD.Path = ""
 	if s.Cache != nil {
 		s.Cache.SetPinnedPath("")
 	}
@@ -125,76 +118,6 @@ func (s *State) EnterCompareWith(pathB string) bool {
 		SplitPos:   0.5,
 		SlotA:      CompareSlotState{Path: cur, Viewport: newCompareViewport(s.Viewport)},
 		SlotB:      CompareSlotState{Path: pathB, Viewport: newCompareViewport(s.Viewport)},
-		SlotC:      CompareSlotState{Viewport: newCompareViewport(s.Viewport)},
-		SlotD:      CompareSlotState{Viewport: newCompareViewport(s.Viewport)},
-	}
-	s.syncPrefetch()
-	s.syncWatcher()
-	return true
-}
-
-// EnterCompareQuad enters 2×2 Quad Compare with up to 4 explicit paths (Slot A/B/C/D).
-// When paths is empty, populates up to 4 distinct images starting from the active playlist position.
-func (s *State) EnterCompareQuad(paths []string) bool {
-	if s.Mode != ModeInspect {
-		return false
-	}
-	clean := make([]string, 0, 4)
-	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		clean = append(clean, p)
-		if len(clean) == 4 {
-			break
-		}
-	}
-	if len(clean) == 0 {
-		if !s.HasImage() {
-			return false
-		}
-		n := s.Playlist.Len()
-		start := max(s.Playlist.Index(), 0)
-		for off := 0; off < n && len(clean) < 4; off++ {
-			cand := s.Playlist.At((start + off) % n)
-			if cand == "" {
-				continue
-			}
-			dup := false
-			for _, ex := range clean {
-				if platform.EqualPath(ex, cand) {
-					dup = true
-					break
-				}
-			}
-			if !dup {
-				clean = append(clean, cand)
-			}
-		}
-	}
-	if len(clean) == 0 {
-		return false
-	}
-	slotPath := func(i int) string {
-		if i < len(clean) {
-			return clean[i]
-		}
-		return ""
-	}
-	s.SlideshowActive = false
-	s.SlideshowPaused = false
-	s.GalleryOpen = false
-	s.Compare = CompareState{
-		Active:     true,
-		Layout:     CompareQuad,
-		PrevLayout: CompareQuad,
-		Focus:      CompareSlotA,
-		SyncLock:   true,
-		SplitPos:   0.5,
-		SlotA:      CompareSlotState{Path: slotPath(0), Viewport: newCompareViewport(s.Viewport)},
-		SlotB:      CompareSlotState{Path: slotPath(1), Viewport: newCompareViewport(s.Viewport)},
-		SlotC:      CompareSlotState{Path: slotPath(2), Viewport: newCompareViewport(s.Viewport)},
-		SlotD:      CompareSlotState{Path: slotPath(3), Viewport: newCompareViewport(s.Viewport)},
 	}
 	s.syncPrefetch()
 	s.syncWatcher()
@@ -234,26 +157,17 @@ func (s *State) ToggleCompare() bool {
 	return s.EnterCompare()
 }
 
-// CompareActiveSlots returns the slice of active slots for the current layout (A/B in 2-up, A/B/C/D in Quad).
+// CompareActiveSlots returns the active slots for Dual-Image Compare (A and B).
 func (s *State) CompareActiveSlots() []CompareSlot {
-	if s != nil && s.Compare.Layout == CompareQuad {
-		return []CompareSlot{CompareSlotA, CompareSlotB, CompareSlotC, CompareSlotD}
-	}
 	return []CompareSlot{CompareSlotA, CompareSlotB}
 }
 
 // CompareSlotRef returns a mutable pointer to the requested slot state.
 func (s *State) CompareSlotRef(slot CompareSlot) *CompareSlotState {
-	switch slot {
-	case CompareSlotB:
+	if slot == CompareSlotB {
 		return &s.Compare.SlotB
-	case CompareSlotC:
-		return &s.Compare.SlotC
-	case CompareSlotD:
-		return &s.Compare.SlotD
-	default:
-		return &s.Compare.SlotA
 	}
+	return &s.Compare.SlotA
 }
 
 // CompareFocusedSlot returns the currently focused slot state.
@@ -261,30 +175,22 @@ func (s *State) CompareFocusedSlot() *CompareSlotState {
 	return s.CompareSlotRef(s.Compare.Focus)
 }
 
-// CompareOtherSlot returns the non-focused partner slot state (A<->B in 2-up, next quadrant in Quad).
+// CompareOtherSlot returns the non-focused partner slot state (A<->B).
 func (s *State) CompareOtherSlot() *CompareSlotState {
-	if s.Compare.Layout == CompareQuad {
-		next := CompareSlot((uint8(s.Compare.Focus) + 1) % 4)
-		return s.CompareSlotRef(next)
-	}
 	if s.Compare.Focus == CompareSlotA {
 		return &s.Compare.SlotB
 	}
 	return &s.Compare.SlotA
 }
 
-// CycleCompareFocus advances focus to the next active compare slot (A<->B in 2-up, A->B->C->D->A in Quad).
+// CycleCompareFocus toggles focus between Slot A and Slot B.
 func (s *State) CycleCompareFocus() CompareSlot {
 	if !s.Compare.Active {
 		return s.Compare.Focus
 	}
-	var next CompareSlot
-	if s.Compare.Layout == CompareQuad {
-		next = CompareSlot((uint8(s.Compare.Focus) + 1) % 4)
-	} else if s.Compare.Focus == CompareSlotB {
+	next := CompareSlotB
+	if s.Compare.Focus == CompareSlotB {
 		next = CompareSlotA
-	} else {
-		next = CompareSlotB
 	}
 	s.SetCompareFocus(next)
 	return next
@@ -314,45 +220,9 @@ func (s *State) CompareAsset(slot CompareSlot) (cache.EntryState, *decoder.Asset
 	return s.Cache.Get(p)
 }
 
-func (s *State) fillEmptyQuadSlotsFromPlaylist() {
-	n := s.Playlist.Len()
-	if n == 0 {
-		return
-	}
-	used := func(cand string) bool {
-		for _, sl := range []CompareSlot{CompareSlotA, CompareSlotB, CompareSlotC, CompareSlotD} {
-			if p := s.CompareSlotRef(sl).Path; p != "" && platform.EqualPath(p, cand) {
-				return true
-			}
-		}
-		return false
-	}
-	startIdx := 0
-	for _, sl := range []CompareSlot{CompareSlotB, CompareSlotA} {
-		if idx := s.Playlist.IndexOf(s.CompareSlotRef(sl).Path); idx >= 0 {
-			startIdx = (idx + 1) % n
-			break
-		}
-	}
-	for _, sl := range []CompareSlot{CompareSlotC, CompareSlotD} {
-		ref := s.CompareSlotRef(sl)
-		if ref.Path != "" {
-			continue
-		}
-		for off := 0; off < n; off++ {
-			cand := s.Playlist.At((startIdx + off) % n)
-			if cand != "" && !used(cand) {
-				ref.Path = cand
-				ref.Viewport = newCompareViewport(s.Viewport)
-				break
-			}
-		}
-	}
-}
-
 // SetCompareLayout updates the active Compare layout while remembering the last non-heatmap layout.
 func (s *State) SetCompareLayout(layout CompareLayout) {
-	if !s.Compare.Active || layout > CompareQuad {
+	if !s.Compare.Active || layout > CompareDiffHeatmap {
 		return
 	}
 	if s.Compare.Layout != CompareDiffHeatmap {
@@ -362,10 +232,7 @@ func (s *State) SetCompareLayout(layout CompareLayout) {
 	if layout != CompareDiffHeatmap {
 		s.Compare.PrevLayout = layout
 	}
-	if layout == CompareQuad {
-		s.fillEmptyQuadSlotsFromPlaylist()
-		s.syncPrefetch()
-	} else if s.Compare.Focus > CompareSlotB {
+	if s.Compare.Focus > CompareSlotB {
 		s.Compare.Focus = CompareSlotA
 		s.syncPrefetch()
 		s.syncWatcher()
@@ -379,7 +246,7 @@ func (s *State) ToggleCompareDiffHeatmap() CompareLayout {
 	}
 	if s.Compare.Layout == CompareDiffHeatmap {
 		prev := s.Compare.PrevLayout
-		if prev == CompareDiffHeatmap || prev > CompareQuad {
+		if prev == CompareDiffHeatmap || prev > CompareDiffHeatmap {
 			prev = CompareSideBySide
 		}
 		s.SetCompareLayout(prev)
@@ -390,12 +257,12 @@ func (s *State) ToggleCompareDiffHeatmap() CompareLayout {
 	return CompareDiffHeatmap
 }
 
-// CycleCompareLayout cycles Compare layouts: SideBySide -> Split -> TopBottom -> DiffHeatmap -> Quad -> SideBySide.
+// CycleCompareLayout cycles Compare layouts: SideBySide -> Split -> TopBottom -> DiffHeatmap -> SideBySide.
 func (s *State) CycleCompareLayout() CompareLayout {
 	if !s.Compare.Active {
 		return s.Compare.Layout
 	}
-	next := CompareLayout((uint8(s.Compare.Layout) + 1) % 5)
+	next := CompareLayout((uint8(s.Compare.Layout) + 1) % 4)
 	s.SetCompareLayout(next)
 	return next
 }
@@ -533,14 +400,12 @@ func (s *State) JumpCompareFocused(idx int) bool {
 	return true
 }
 
-// SyncDeviceScale updates DeviceScale across the primary viewport and all compare slot viewports.
+// SyncDeviceScale updates DeviceScale across the primary viewport and both compare slot viewports.
 func (s *State) SyncDeviceScale(scale float32) bool {
 	c0 := s.Viewport.SyncDeviceScale(scale)
 	c1 := s.Compare.SlotA.Viewport.SyncDeviceScale(scale)
 	c2 := s.Compare.SlotB.Viewport.SyncDeviceScale(scale)
-	c3 := s.Compare.SlotC.Viewport.SyncDeviceScale(scale)
-	c4 := s.Compare.SlotD.Viewport.SyncDeviceScale(scale)
-	return c0 || c1 || c2 || c3 || c4
+	return c0 || c1 || c2
 }
 
 // SyncCompareViewport synchronizes dst to match src's normalized Fit-relative zoom and center offset

@@ -124,13 +124,6 @@ func (a *AppUI) jumpToHistoryIndex(c *myui.Context, targetIdx int) bool {
 	a.editUndo = newUndo
 	a.editRedo = newRedo
 	a.applyEditSnapshot(target)
-	if c != nil {
-		if targetIdx < activeIdx {
-			c.Toast(a.tr().Undo)
-		} else {
-			c.Toast(a.tr().Redo)
-		}
-	}
 	return true
 }
 

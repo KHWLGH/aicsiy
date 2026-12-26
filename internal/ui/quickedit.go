@@ -143,7 +143,7 @@ func (a *AppUI) clearSpotHeals(c *myui.Context) {
 	a.Recipe.SpotHeals = nil
 	a.histCache.valid = false
 	if c != nil {
-		c.Toast(a.tr().SpotHealClear)
+		a.notify(c, a.tr().SpotHealClear)
 	}
 }
 
@@ -237,7 +237,7 @@ func (a *AppUI) saveCurrentAsCustomPreset(c *myui.Context, name string) (editor.
 	ex.activeCustomPresetID = saved.ID
 	a.reloadCustomPresets()
 	if c != nil {
-		c.Toast(fmt.Sprintf(tr.ToastPresetSavedFmt, saved.Name))
+		a.notify(c, fmt.Sprintf(tr.ToastPresetSavedFmt, saved.Name))
 	}
 	return saved, nil
 }
@@ -291,7 +291,7 @@ func (a *AppUI) deleteCustomPreset(c *myui.Context, cp editor.CustomPreset) erro
 	delete(ex.customPresetStamp, cp.ID)
 	a.reloadCustomPresets()
 	if c != nil {
-		c.Toast(fmt.Sprintf(tr.ToastPresetDeletedFmt, cp.Name))
+		a.notify(c, fmt.Sprintf(tr.ToastPresetDeletedFmt, cp.Name))
 	}
 	return nil
 }
@@ -307,7 +307,7 @@ func (a *AppUI) importCustomPresetFromPath(c *myui.Context, srcPath string) (edi
 	}
 	a.reloadCustomPresets()
 	if c != nil {
-		c.Toast(tr.ToastPresetImported)
+		a.notify(c, tr.ToastPresetImported)
 	}
 	return imported, nil
 }
@@ -321,7 +321,7 @@ func (a *AppUI) exportCustomPresetToPath(c *myui.Context, cp editor.CustomPreset
 		return err
 	}
 	if c != nil {
-		c.Toast(tr.ToastPresetExported)
+		a.notify(c, tr.ToastPresetExported)
 	}
 	return nil
 }
@@ -354,7 +354,7 @@ func (a *AppUI) loadCubeLUTFromPath(c *myui.Context, path string) error {
 		name = filepath.Base(path)
 	}
 	if c != nil {
-		c.Toast(fmt.Sprintf(tr.ToastLUTLoadedFmt, name))
+		a.notify(c, fmt.Sprintf(tr.ToastLUTLoadedFmt, name))
 	}
 	return nil
 }
@@ -518,7 +518,7 @@ func (a *AppUI) applySmartTrim(c *myui.Context) bool {
 	_, asset, _ := a.State.CurrentAsset()
 	if asset == nil {
 		if c != nil {
-			c.Toast(tr.ToastSmartTrimNone)
+			a.notify(c, tr.ToastSmartTrimNone)
 		}
 		return false
 	}
@@ -528,7 +528,7 @@ func (a *AppUI) applySmartTrim(c *myui.Context) bool {
 	}
 	if src == nil {
 		if c != nil {
-			c.Toast(tr.ToastSmartTrimNone)
+			a.notify(c, tr.ToastSmartTrimNone)
 		}
 		return false
 	}
@@ -536,7 +536,7 @@ func (a *AppUI) applySmartTrim(c *myui.Context) bool {
 	trimmed, ok := editor.SmartTrimCropRect(oriented, 18)
 	if !ok || trimmed.IsFull() {
 		if c != nil {
-			c.Toast(tr.ToastSmartTrimNone)
+			a.notify(c, tr.ToastSmartTrimNone)
 		}
 		return false
 	}
@@ -547,9 +547,6 @@ func (a *AppUI) applySmartTrim(c *myui.Context) bool {
 	a.setDraftCrop(trimmed)
 	a.cropUI.resetDrafts()
 	a.State.Viewport.Fit()
-	if c != nil {
-		c.Toast(tr.ToastSmartTrimmed)
-	}
 	return true
 }
 
@@ -774,15 +771,11 @@ type CropDragState struct {
 // writing balanced non-destructive sliders into Recipe (or restoring pre-Auto sliders when clicked again).
 func (a *AppUI) toggleAutoEnhance(c *myui.Context) {
 	a.commitPendingText()
-	tr := a.tr()
 	if a.adjustUI.autoActive {
 		a.recordEditSnapshot()
 		a.Recipe.CopyColorGradeFrom(a.adjustUI.preAutoRecipe)
 		a.adjustUI.autoActive = false
 		a.histCache.valid = false
-		if c != nil {
-			c.Toast(tr.ToastAutoRestored)
-		}
 		return
 	}
 	_, asset, _ := a.State.CurrentAsset()
@@ -796,9 +789,6 @@ func (a *AppUI) toggleAutoEnhance(c *myui.Context) {
 	a.adjustUI.autoActive = true
 	a.adjustUI.wbPickerActive = false
 	a.histCache.valid = false
-	if c != nil {
-		c.Toast(tr.ToastAutoEnhanced)
-	}
 }
 
 func (a *AppUI) writeRecipeClipboardText(c *myui.Context, text string) {
@@ -842,7 +832,7 @@ func (a *AppUI) copyColorRecipe(c *myui.Context) {
 		a.writeRecipeClipboardText(c, encoded)
 	}
 	if c != nil {
-		c.Toast(a.tr().ToastCopiedRecipe)
+		a.notify(c, a.tr().ToastCopiedRecipe)
 	}
 }
 
@@ -875,7 +865,7 @@ func (a *AppUI) pasteColorRecipe(c *myui.Context) {
 		a.histCache.valid = false
 	}
 	if c != nil {
-		c.Toast(a.tr().ToastPastedRecipe)
+		a.notify(c, a.tr().ToastPastedRecipe)
 	}
 }
 
@@ -1130,7 +1120,6 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 				st.CropActive = st.EditTab == app.EditTabCrop
 			}
 			st.Viewport.Fit()
-			c.Toast(tr.ToastResetEdits)
 		}
 
 		copyBtn := myui.Box(c.Key("qe-copy")).
@@ -3776,7 +3765,7 @@ func (a *AppUI) buildWBEyedropperOverlay(c *myui.Context, dst myui.Rect, asset *
 					a.adjustUI.wbPickerActive = false
 					a.adjustUI.wbHoverValid = false
 					a.histCache.valid = false
-					c.Toast(fmt.Sprintf(tr.ToastWBPicked, int(math.Round(wSolve)), int(math.Round(tSolve))))
+					a.notify(c, fmt.Sprintf(tr.ToastWBPicked, int(math.Round(wSolve)), int(math.Round(tSolve))))
 				}
 				return true
 			}
@@ -3831,7 +3820,7 @@ func (a *AppUI) buildSpotHealOverlay(c *myui.Context, dst myui.Rect, asset *deco
 				nx := visCrop.Left + tx*visCrop.Width()
 				ny := visCrop.Top + ty*visCrop.Height()
 				a.handleSpotHealCanvasClick(nx, ny)
-				c.Toast(tr.ToastSpotHealApplied)
+				a.notify(c, tr.ToastSpotHealApplied)
 				return true
 			}
 			if ev.Button == 2 {
@@ -3877,7 +3866,6 @@ func (a *AppUI) cropOverlayStageYBounds() (minY, maxY float32) {
 }
 
 func (a *AppUI) buildCropRulerOverlay(c *myui.Context, dst myui.Rect) {
-	tr := a.tr()
 	layer := myui.Box(c.Key("crop-ruler-overlay")).
 		Absolute().Fill().
 		Label("Straighten Ruler Overlay")
@@ -3939,7 +3927,6 @@ func (a *AppUI) buildCropRulerOverlay(c *myui.Context, dst myui.Rect) {
 					a.Recipe.StraightenDeg = next
 					a.dial.mode = DialModeStraighten
 					a.cropUI.rulerActive = false
-					c.Toast(fmt.Sprintf(tr.ToastRulerLeveled, delta))
 				}
 				return true
 			}

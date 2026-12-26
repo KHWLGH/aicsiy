@@ -29,9 +29,6 @@ func TestMacOSShortcutFormattingAndZoomAliases(t *testing.T) {
 	if got := formatPlatformShortcutText(uiApp.tr().CompareEmptyHint); !strings.Contains(got, "⌘V") || strings.Contains(got, "Ctrl+") {
 		t.Fatalf("CompareEmptyHint on LookMacOS = %q, want ⌘V without Ctrl+", got)
 	}
-	if got := formatPlatformShortcutText(uiApp.tr().TriageHint); !strings.Contains(got, "⌘Z") || strings.Contains(got, "Ctrl+") {
-		t.Fatalf("TriageHint on LookMacOS = %q, want ⌘Z without Ctrl+", got)
-	}
 
 	// Verify Zoom In/Out aliases include Mod+Equal, Mod+Shift+Equal, Shift+Equal, Mod+Minus with zero primary conflicts.
 	zoomIn := app.ShortcutAliasesFor(app.ShortcutZoomIn)

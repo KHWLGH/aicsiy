@@ -4,7 +4,7 @@
 
 [Getting Started](#getting-started) · [Workspace & Editing](#workspace-and-editing) · [Archive Browsing](#archive-browsing) · [Formats, RAW & HDR](#formats-raw-and-hdr) · [Keyboard & Mouse Shortcuts](#keyboard-and-mouse-shortcuts)
 
-**aicsiy** brings viewing, dual and 2×2 quad comparison, culling and batch processing, pixel inspection, OCR/QR scanning, EXIF and color telemetry, grading, cropping, and 12-tool annotation into one window, adapting rendering pace to native high-refresh displays (120 Hz / 144 Hz / 240 Hz+). Actual frame rates depend on the display, GPU, and image workload.
+**aicsiy** brings viewing, dual comparison, batch processing, split pixel sampling and measurement, OCR/QR scanning, EXIF and color telemetry, grading, cropping, and 12-tool annotation into one window, adapting rendering pace to native high-refresh displays (120 Hz / 144 Hz / 240 Hz+). Actual frame rates depend on the display, GPU, and image workload.
 
 ## Getting Started
 
@@ -17,7 +17,7 @@
 
 ## Workspace and Editing
 
-[Darkroom Viewer](#darkroom-viewer) · [Dual & 2×2 Quad Compare](#dual-and-2x2-quad-compare) · [Pure Canvas](#pure-canvas-mode) · [Pro Inspector](#pro-inspector) · [Quick Edit](#120hz-quick-edit) · [Crop & Dial](#crop-and-straighten-dial) · [12-Tool Annotate](#12-tool-annotate-workspace) · [Gallery Culling & Batch Ops](#gallery-culling-batch-ops-and-safe-saving) · [Settings](#6-pane-settings-center)
+[Darkroom Viewer](#darkroom-viewer) · [Dual Compare](#dual-compare) · [Pure Canvas](#pure-canvas-mode) · [Pro Inspector](#pro-inspector) · [Quick Edit](#120hz-quick-edit) · [Crop & Dial](#crop-and-straighten-dial) · [12-Tool Annotate](#12-tool-annotate-workspace) · [Gallery & Batch Ops](#gallery-batch-ops-and-safe-saving) · [Settings](#6-pane-settings-center)
 
 ### Darkroom Viewer
 
@@ -33,31 +33,30 @@
   <sub><strong>Fluent 2 Desktop Viewer (Light Theme, cycle with <code>B</code>)</strong> — Neutral daylight canvas (<code>#F3F3F5</code>), native Windows 11 light rounded frames, and high-contrast controls.</sub>
 </p>
 
-- **Unified 40px Seamless Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Multi-Image Compare (`C`)**, **Inspector (`I`)**, **Settings (`Ctrl+,`)** (with a subtle dot when an update is found) & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
+- **Unified 40px Seamless Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Dual Compare (`C`)**, **Inspector (`I`)**, **Settings (`Ctrl+,`)** (with a subtle dot when an update is found) & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
 - **Symmetric 40px Zero-Shift Bottom Bar**: Dimensions, format badge, and left-anchored inline animation / multi-page controls (`Space`, `,`, `.`, plus **`0.25x–2.0x` playback speed** cycling and **Export Animation Frames** to PNG sequence) on the left so the centered Previous / Next navigation + CW/CCW `90°` preview rotation cluster never shifts across formats; continuous logarithmic zoom slider, zoom popover (with **Fit Width**, **Fit Height**, and **custom `%` input**), **Bottom Filmstrip (`T`)**, and **Pure Canvas (`Tab`)** on the right.
-- **Floating Filmstrip, Recent Files & Chromeless Empty Canvas**: Press `T` to reveal the floating filmstrip tray (auto-collapses when zooming and shows live Pick/Reject/Star culling badges); opening with no image displays a clean chromeless canvas supporting drag-and-drop, `Ctrl+V` paste, and **Open Recent** quick reopening.
-- **Auto-Hide Chrome & Slideshow**: Enabled by default in **Settings → Viewing** (`2.2s` stillness / `0.6s` pointer exit without shifting image scale). Press `S` to start a slideshow (`2s–30s` interval, **Shuffle order**, and **Auto Pure Canvas** options in Settings, with an end-of-folder notification).
+- **Floating Filmstrip, Quiet HUD Notices & Chromeless Empty Canvas**: Press `T` to reveal the floating filmstrip tray (auto-collapses when zooming); notifications use a quiet bottom-center single-slot micro-capsule (`1.6s` click-through for results, `5s` click-to-copy & dismissible for errors, zero stacking) with silent toggles; opening with no image displays a clean chromeless canvas supporting drag-and-drop, `Ctrl+V` paste, and **Open Recent** quick reopening.
+- **Auto-Hide Chrome & Slideshow**: Enabled by default in **Settings → Viewing** (`2.2s` stillness / `0.6s` pointer exit without shifting image scale). Press `S` to start a slideshow (`2s–30s` interval, **Shuffle order**, and **Auto Pure Canvas** options in Settings).
 - **Dual-Page Manga Reading & Analysis Tools**:
   - **Dual-Page Reading (`3`)**: Cycles `Single Page`, `Dual Page (L → R)`, and `Dual Page (Manga R → L)`, automatically showing wide double-page spreads solo.
-  - **Pixel Loupe & Distance Ruler (`Shift+I`)**: On-demand 9×9 magnifier showing image pixel coordinates, `RGB`, `HEX`, `HSL`, and HDR nits; **left-click** copies the color (click format chip to cycle `HEX` / `RGB` / `HSL`) and **drag between two points** measures pixel distance `px`, `Δ(x, y)`, and angle `°`.
+  - **Split Eyedropper & Pixel Ruler (`Shift+I`)**: Dedicated top-center pill switching between **Eyedropper** (`11×11` magnifier, clean 2-line color card, clickable `HEX | RGB | HSL`, 1px/10px arrow-key nudge, `Enter`/click copy) and **Pixel Ruler** (unobstructed canvas without loupe, `Shift` 0°/45°/90° snap, draggable endpoints, click-to-copy badge, `Clear`/`Backspace`/`Delete`). Both support Space/middle-drag pan, scroll zoom, and right-click exit.
   - **System OCR & QR Code Scanner**: Run **Recognize Text (OCR)** (zero-CGO `Windows.Media.Ocr` on Windows 10/11, native Apple Vision `VNRecognizeTextRequest` on macOS with `tesseract` fallback, and `tesseract` CLI on Linux preferring `chi_sim+eng` / `chi_tra+eng` / `eng`, with Copy All) or **Scan QR Code** (pure-Go decoder for Versions 1–10 with rotation/perspective/inverted support, Copy, and Open Link) via Context Menu or Command Palette (`Ctrl+K`).
   - **Viewing Aids**: **Fit Width (`2`)** for vertical long images with wheel scroll, **Lock Zoom & Pan (`L`)** across switches, **Pixelated Crisp Zoom (`Z`)**, and **Light/Dark Transparency Grid (`Shift+G`)**.
 
-### Dual and 2x2 Quad Compare
+### Dual Compare
 
 <p align="center">
   <img src="screenshots/en/compare.webp" alt="Read-Only Dual-Image Compare with Inspector A/B Diff" width="100%" />
   <br />
-  <sub><strong>Read-Only Dual &amp; 2×2 Quad Compare (<code>C</code>)</strong> — Side-by-Side, Top-Bottom, Split Curtain, GPU Pixel Diff Heatmap (<code>Shift+D</code>), and 2×2 Quad Compare with Fit-relative Sync Zoom &amp; Pan, Hold-<code>\</code> Flicker peek, and Inspector A/B specs diff.</sub>
+  <sub><strong>Read-Only Dual Compare (<code>C</code>)</strong> — Side-by-Side, Top-Bottom, Split Curtain, and GPU Pixel Diff Heatmap (<code>Shift+D</code>) with Fit-relative Sync Zoom &amp; Pan, Hold-<code>\</code> Flicker peek, and Inspector A/B specs diff.</sub>
 </p>
 
-- **Quick Entry**: Open from the Level-1 Inspect context menu, press **`C`**, click the top-bar Compare icon, **`Ctrl+Click`** another filmstrip thumbnail, select `2` or `3–4` items in Gallery to launch **Compare 2 Selected** / **Quad Compare**, right-click any item (**Compare with Current**), or launch from the Command Palette (`Ctrl+K`).
-- **Five Compare Layouts (`W` to Cycle)**:
-  1. **Side-by-Side** & **Top / Bottom**: Compare photos horizontally or vertically; every pane accepts independent drag-and-drop replacement, independent arrow-key stepping on the focused slot, and synchronized animated playback (`Space`, `,`, `.`).
+- **Quick Entry**: Open from the Level-1 Inspect context menu, press **`C`**, click the top-bar Compare icon, **`Ctrl+Click`** another filmstrip thumbnail, select `2` items in Gallery to launch **Compare 2 Selected**, right-click any item (**Compare with Current**), or launch from the Command Palette (`Ctrl+K`).
+- **Four Compare Layouts (`W` to Cycle)**:
+  1. **Side-by-Side** & **Top / Bottom**: Compare photos horizontally or vertically; both panes accept independent drag-and-drop replacement, independent arrow-key stepping on the focused slot, and synchronized animated playback (`Space`, `,`, `.`).
   2. **Split Curtain**: Drag the curtain divider directly across overlapping A/B frames.
   3. **Pixel Diff Heatmap (`Shift+D`)**: Zero-extra-VRAM `compareDiff` GPU shader rendering a real-time `|A - B| × 4` thermal difference heatmap to spot subtle compression artifacts, color shifts, or retouch deltas.
-  4. **2×2 Quad Compare**: Inspect up to four images simultaneously (Slots A / B / C / D) for rapid photo culling, cycling focus with `Q`, replacing/removing individual slots via context menu, and inspecting any focused slot in Inspector.
-- **Dedicated Compare Shortcuts & Sync Lock**: `ScopeCompare` provides dedicated keys — **`Q`** (switch focus), **`X`** (swap A/B), **`W`** (cycle layout), **`K`** (toggle Fit-relative Sync Zoom & Pan), and **`Shift+D`** (diff heatmap). **Hold `\`** to peek at the opposite image in-place inside the focused pane (or full-frame in Split Curtain).
+- **Dedicated Compare Shortcuts & Sync Lock**: `ScopeCompare` provides dedicated keys — **`Q`** (switch focus A / B), **`X`** (swap A/B), **`W`** (cycle layout), **`K`** (toggle Fit-relative Sync Zoom & Pan), and **`Shift+D`** (diff heatmap). **Hold `\`** to peek at the opposite image in-place inside the focused pane (or full-frame in Split Curtain).
 - **Inspector A/B Diff & Read-Only Safety**: Expanding **Inspector (`I`)** adds a slot focus capsule and a compact specs diff card (resolution, file size with signed `%` delta, format / color profile). Compare mode is strictly read-only (`Delete`, `Shift+Delete`, `F2` rename, and slideshow are disabled).
 
 ### Pure Canvas Mode
@@ -131,21 +130,19 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 - **Text Alignment, Fonts & Step Start**: 5 callout styles (`Plain`, `Card`, `Solid`, `Outline`, `Ribbon`), **Left / Center / Right alignment**, multiline (`Shift+Enter`), Bold/Italic/Underline, searchable CJK/EN **System Font Picker**, and customizable **Start #** for Step Counters.
 - **Privacy Mosaic, Dual Eraser & Precision Nudge**: `Rect / Ellipse / Brush` × `Pixelate / Blur / Crystal` filters (incl. scene-linear HDR mosaic); Partial cutout vs Object erase; Photoshop-style ink layer combining or **New Layer** split; reorderable layer stack with **`Ctrl+D` duplicate**, Arrow (`1px`) / `Shift+Arrow` (`5px`) nudging, and `[` / `]` brush/eraser sizing.
 
-### Gallery Culling, Batch Ops and Safe Saving
+### Gallery, Batch Ops and Safe Saving
 
 <p align="center">
   <img src="screenshots/en/gallery.webp" alt="Gallery Grid over 28 Sample Formats" width="100%" />
   <br />
-  <sub><strong>Gallery Grid (<code>G</code>), Session Culling &amp; Safe Saving (<code>Ctrl+S</code>)</strong> — Filter syntax, Pick/Reject/Star culling, multi-select batch ops, Explorer-exact sorting, and virtualized 120-item/page thumbnails.</sub>
+  <sub><strong>Gallery Grid (<code>G</code>) &amp; Safe Saving (<code>Ctrl+S</code>)</strong> — Single-row top bar with <code>Filter ▾</code> &amp; <code>Sort ▾</code> dropdowns, multi-select batch ops, Explorer-exact sorting, and virtualized 120-item/page thumbnails.</sub>
 </p>
 
-- **Zero-Disk Session Culling**: Mark photos as **Pick (`Shift+P`)**, **Reject (`Shift+X`)**, **Clear (`U`)**, or rate **0–5 stars (`Ctrl+0`–`Ctrl+5`)** in View or Gallery. All marks live in RAM (zero databases, zero sidecar files), sync live across Stage, Filmstrip, and Gallery, and expose one-click **Select Picks** and **Triage Picks** in Gallery.
-- **Gallery Sorting & Filter Query Syntax**:
-  - 6 sort modes: `Name`, `Date Modified`, `File Size`, `File Type`, **`Date Taken`**, and **`Shuffle`** (with **Reshuffle**).
-  - Quick filter capsules: `All`, `RAW`, `Animated`, `Static`, `Picked`, and `Rated`.
-  - Composable filter syntax (combinable with fuzzy name search): `ext:cr3`, `ext:jpg,png`, `-ext:gif`, `type:raw` / `type:animated` / `type:static`, `flag:pick` / `flag:reject` / `flag:none`, `star>=3` / `star=5`, `>4k` / `>2k` / `<1080p`, `w>2000`, `h>1000`.
-- **Multi-Select & Batch Operations**: Enter Gallery **Select** mode (or `Ctrl+Click` / `Shift+Click` / Select All) to run **Move To…**, **Copy To…**, **Batch Rename** (`{name}`, `{n}`, `{n:03}`, `{date}` pattern tokens, start number & live preview), **Batch Convert & Export** (format, quality, output directory & Strip EXIF/GPS), **Move to Trash**, or send `2` / `3–4` selected items straight into **Dual / 2×2 Quad Compare**.
-- **Quick Triage Archiving (`M`)**: Assign up to 9 destination folders (slots `1–9`) in the popover or **Settings → General**, switch between `Move` and `Copy` mode, press `M` and hit **`1–9`** to sort images immediately, and press **`Ctrl+Z`** to undo the last move.
+- **Streamlined Single-Row Top Bar**: Live filename search + subtle match count on the left, centered `[Gallery | View | Edit]` tabs, and two mutually-exclusive dropdowns on the right:
+  - **`Filter ▾`**: Type radios (`All`, `RAW`, `Animated`, `Static`), 3-way thumbnail size (`Small` / `Medium` / `Large`), and `Select All` / `Clear`.
+  - **`Sort ▾`**: 6 sort modes (`Name`, `Date Modified`, **`Date Taken`**, `File Size`, `File Type`, **`Shuffle`**) plus `Asc` / `Desc` toggle (or **Reshuffle**).
+  - Composable filter syntax (combinable with fuzzy name search): `ext:cr3`, `ext:jpg,png`, `-ext:gif`, `type:raw` / `type:animated` / `type:static`, `>4k` / `>2k` / `<1080p`, `w>2000`, `h>1000`.
+- **Multi-Select & Batch Operations**: Use `Ctrl+Click` / `Shift+Click` / marquee drag / `Select All` to run **Batch Rename** (`{name}`, `{n}`, `{n:03}`, `{date}` pattern tokens, start number & live preview), **Batch Convert & Export** (format, quality, output directory & Strip EXIF/GPS), **Move to Trash**, or send `2` selected items straight into **Dual Compare**.
 - **Single-Image Quick Edit & Safe Saving**: Adjust, Crop, and Annotate stay scoped to the current image/page (`Ctrl+Shift+C` / `Ctrl+Shift+V` copies/pastes color recipes across images). Pressing `Ctrl+S` opens the Save sheet with **live output size estimation**, per-save format/quality override, **Strip EXIF / GPS privacy metadata** (plus automatic scrubbing of stale EXIF `IFD1` thumbnails on edited exports), and collapsible **Frame & Watermark** options (`Darkroom`, `Gallery White`, `Minimal Bar` EXIF frames + 4-corner opacity-adjustable text watermarks). In-place overwrite is guarded on read-only formats, animations, multi-page files, HDR sources, and clipboard images.
 - **Desktop Workflow & Wallpaper Studio**: On Windows, native **OLE drag-out** with thumbnail preview, `F2` rename, Recycle Bin / Permanent Delete confirmation, clipboard paste (`Ctrl+V`), Shell Print (`Ctrl+P`), and OneDrive cloud safety; macOS and Linux add native Finder/File Manager integration, CUPS `lp` printing, AppleScript Open With picker (macOS) / `gio`/`xdg-open` (Linux), and `.icloud` stub detection. **Set as Desktop Wallpaper** (context menu or `Ctrl+K`) supports multi-monitor targeting (`IDesktopWallpaper` COM on Windows, CoreGraphics + `osascript` on macOS, `xrandr` + GNOME/Cinnamon/MATE/KDE/XFCE/Hyprland/Sway/`feh`/`nitrogen` on Linux), taskbar/dock safe-area overlays, Fill/Fit/Center/Stretch framing, zoom/pan, auto/custom Hex matte, and WYSIWYG baking.
 
@@ -154,16 +151,16 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 <p align="center">
   <img src="screenshots/en/settings.webp" alt="Full-Window 6-Pane Settings Studio and Appearance" width="100%" />
   <br />
-  <sub><strong>Full-Window 6-Pane Settings Studio (<code>Ctrl+,</code>)</strong> — EN/ZH localization, themes, Quick Triage folders, archive encoding, direct official updater, and shortcut management.</sub>
+  <sub><strong>Full-Window 6-Pane Settings Studio (<code>Ctrl+,</code>)</strong> — EN/ZH localization, themes, archive encoding, direct official updater, and shortcut management.</sub>
 </p>
 
 | Pane | Configurable Options |
 | :--- | :--- |
-| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Quick Triage Folders** (slots 1–9), **Archive Browsing** (7-Zip/NanaZip engine status, **Custom Extractor Path**, solid spill quota `128M–1G`, **Archive Filename Encoding**), **RAW Engine** (`Rust Multi-Core RAW` ABI v4 / `Windows WIC` or Built-in Fallback), **Explorer Thumbnail Extension** (Windows-only per-extension HKCU toggle for core 7 formats PSD/EXR/DDS/TGA/QOI/KRA/SVG, RAW previews, and conditional Win10/LTSC JXL/WebP/HEIC/AVIF with live COM/WIC probing, orphaned CLSID recovery, `IInitializeWithFile` & AppContainer `(RX)` ACL), **Open With / `.desktop` Registration** (Windows Open With, Linux `~/.local/share/applications/aicsiy.desktop`, macOS `.app` bundle status), **Default Apps** |
+| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status, **Custom Extractor Path**, solid spill quota `128M–1G`, **Archive Filename Encoding**), **RAW Engine** (`Rust Multi-Core RAW` ABI v4 / `Windows WIC` or Built-in Fallback), **Explorer Thumbnail Extension** (Windows-only per-extension HKCU toggle for core 7 formats PSD/EXR/DDS/TGA/QOI/KRA/SVG, RAW previews, and conditional Win10/LTSC JXL/WebP/HEIC/AVIF with live COM/WIC probing, orphaned CLSID recovery, `IInitializeWithFile` & AppContainer `(RX)` ACL), **Open With / `.desktop` Registration** (Windows Open With, Linux `~/.local/share/applications/aicsiy.desktop`, macOS `.app` bundle status), **Default Apps** |
 | **Appearance** | Theme (`Follow System`, `Dark`, `Light` live window preview cards), **Interface Scale** (`90/100/110/125/150%` presets + `75%–200%` custom input, independent of OS DPI with invariant canvas pixel zoom), **Accent Color** (`Follow System` / `Custom` swatches & Hex), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom` (`Fit Stage` / **`Fit Width`** / `Actual 1:1`), `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`), **`Shuffle Slideshow Order`**, **`Auto Pure Canvas in Slideshow`**, **`GPS Map Provider`** (`OpenStreetMap` / `Google Maps` / `AMap`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses pure-Go lossy VP8 below 100% and lossless VP8L at 100% / lossless), `Keep EXIF Metadata` |
-| **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind, plus collapsible **Secondary Ergonomic Keys** toggle & override badges (70 core actions in the UI panel + 12 dedicated Annotate tool keys registered in `shortcuts.go` / `settings.json`, **82 total**) |
+| **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind, plus collapsible **Secondary Ergonomic Keys** toggle & override badges (73 core actions in the UI panel + 12 dedicated Annotate tool keys registered in `shortcuts.go` / `settings.json`, **85 total**) |
 | **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default with silent background failure handling, pre-release channel, **official GitHub Releases HTTPS direct download** with HTTP Range resume, release notes preview, mandatory fail-closed SHA-256 verification, portable consented replace with `--health-check` rollback / installer launch with unsaved-edit check and graceful app exit, automatic cleanup of consumed/outdated packages in `updates/`, and skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
 
 ## Archive Browsing
@@ -225,12 +222,12 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 
 ## Keyboard and Mouse Shortcuts
 
-**aicsiy** registers **82 shortcuts** in [`internal/app/shortcuts.go`](../internal/app/shortcuts.go) across 6 scopes (`Global`, `Inspect`, `Compare`, `Editing`, `Crop`, `Annotate`). All **70** Viewing, Compare, Quick Edit, and File/System actions can be searched, rebound, unbound, or reset in **Settings → Shortcuts (`Ctrl+,`)** (with a collapsible toggle for built-in **Secondary Ergonomic Keys**); the **12** dedicated Annotation Tool shortcuts (`ScopeAnnotate`) are active in Annotate mode and customizable via `settings.json` (`ann_tool_*`). Rebinding a key already assigned in an overlapping scope automatically unbinds the conflicting action.
+**aicsiy** registers **85 shortcuts** in [`internal/app/shortcuts.go`](../internal/app/shortcuts.go) across 6 scopes (`Global`, `Inspect`, `Compare`, `Editing`, `Crop`, `Annotate`). All **73** Viewing, Compare, Quick Edit, and File/System actions can be searched, rebound, unbound, or reset in **Settings → Shortcuts (`Ctrl+,`)** (with a collapsible toggle for built-in **Secondary Ergonomic Keys**); the **12** dedicated Annotation Tool shortcuts (`ScopeAnnotate`) are active in Annotate mode and customizable via `settings.json` (`ann_tool_*`). Rebinding a key already assigned in an overlapping scope automatically unbinds the conflicting action.
 
 > [!NOTE]
 > On macOS builds (`GOOS=darwin`), `Ctrl` in `Mod+...` bindings maps automatically to `⌘ Command`, and UI shortcut hints render with `⌘`. Zoom also accepts `Mod+=` / `Mod+-` alongside bare `+` / `-`.
 
-### Viewing, Reading & Culling (38 Actions)
+### Viewing & Reading (28 Actions)
 
 | Action | Default | Ergonomic Aliases / Notes | Scope |
 | :--- | :--- | :--- | :--- |
@@ -247,14 +244,13 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 | Pure Canvas Mode | `Tab` | — | Global |
 | Fullscreen | `F11` | `Esc` exits | Global |
 | Toggle Inspector | `I` | `Alt+Enter` | Global |
-| Pixel Loupe & Ruler | `Shift+I` | 9×9 magnifier & drag ruler | Inspect |
+| Eyedropper & Pixel Ruler | `Shift+I` | Split 11×11 loupe & unobstructed ruler | Inspect |
 | Bottom Filmstrip | `T` | — | Inspect |
 | Pin Always On Top | `P` | — | Inspect |
 | Pixelated Crisp Zoom | `Z` | — | Global |
 | Appearance Theme | `B` | Cycles Follow System / Dark / Light | Global |
 | Toggle Gallery Grid | `G` | — | Inspect |
-| Dual-Image Compare | `C` | Enters read-only Multi-Image Compare | Inspect |
-| Quick Triage Popover | `M` | Press `1–9` to file, `Ctrl+Z` to undo | Inspect |
+| Dual-Image Compare | `C` | Enters read-only Dual Compare | Inspect |
 | Start / Stop Slideshow | `S` | — | Inspect |
 | Play / Pause Animation or Slideshow | `Space` | — | Inspect |
 | Previous Frame / Page | `,` | — | Inspect |
@@ -263,23 +259,14 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 | Refresh Folder & Image | `F5` | — | Inspect |
 | Move to Trash | `Delete` | — | Inspect |
 | Permanently Delete Image | `Shift+Delete` | Confirmation prompt | Inspect |
-| Culling: Flag as Pick | `Shift+P` | In-memory session mark | Inspect |
-| Culling: Flag as Reject | `Shift+X` | In-memory session mark | Inspect |
-| Culling: Clear Mark | `U` | Clears Pick/Reject flag | Inspect |
-| Culling: Clear Rating (0) | `Ctrl+0` | Clears star rating | Inspect |
-| Culling: Rate 1 Star | `Ctrl+1` | Session star rating | Inspect |
-| Culling: Rate 2 Stars | `Ctrl+2` | Session star rating | Inspect |
-| Culling: Rate 3 Stars | `Ctrl+3` | Session star rating | Inspect |
-| Culling: Rate 4 Stars | `Ctrl+4` | Session star rating | Inspect |
-| Culling: Rate 5 Stars | `Ctrl+5` | Session star rating | Inspect |
 
-### Multi-Image Compare (`ScopeCompare`, 5 Actions)
+### Dual Compare (`ScopeCompare`, 5 Actions)
 
 | Action | Default | Notes | Scope |
 | :--- | :--- | :--- | :--- |
-| Switch Compare Focus | `Q` | Cycles A / B (or A / B / C / D in 2×2 Quad) | Compare |
+| Switch Compare Focus | `Q` | Switches focus between A and B | Compare |
 | Swap Compare Images (A ↔ B) | `X` | Swaps Slot A and Slot B | Compare |
-| Toggle Compare Layout | `W` | Cycles Side-by-Side / Top-Bottom / Split / 2×2 Quad | Compare |
+| Toggle Compare Layout | `W` | Cycles Side-by-Side / Top-Bottom / Split / Diff | Compare |
 | Toggle Compare Sync Zoom | `K` | Toggles Fit-relative Sync Zoom & Pan | Compare |
 | Pixel Diff Heatmap | `Shift+D` | Toggles GPU real-time diff heatmap (`\|A - B\| × 4`) | Compare |
 
@@ -332,7 +319,7 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 | Copy File Object | `Ctrl+Alt+C` | Explorer file object (Windows) | Global |
 | Paste | `Ctrl+V` | Clipboard bitmap or file paths | Global |
 | Print Image | `Ctrl+P` | Windows Shell Print / macOS & Linux CUPS `lp` | Global |
-| Undo | `Ctrl+Z` | Edit undo / undo last Quick Triage move | Editing |
+| Undo | `Ctrl+Z` | Edit undo | Editing |
 | Redo | `Ctrl+Y` | `Ctrl+Shift+Z` | Editing |
 | Command Palette | `Ctrl+K` | — | Global |
 | Settings | `Ctrl+,` | — | Global |
@@ -343,9 +330,8 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 | :--- | :--- |
 | **Hold `\`** (Compare) | Flicker peek — swap opposite image in-place (or full-frame in Split Curtain) |
 | **`Ctrl+Click` Filmstrip Thumb** | Enter Dual-Image Compare with current image (A) and clicked thumbnail (B) |
-| **`Ctrl+Click` / `Shift+Click`** (Gallery) | Multi-select individual items or contiguous ranges for batch ops or Dual/Quad Compare |
-| **`1–9` / `Ctrl+Z`** (Quick Triage `M`) | Immediately Move/Copy to folder slot `1–9` / undo last move |
-| **Click / Drag** (Pixel Loupe `Shift+I`) | Click to copy pixel color (HEX/RGB/HSL); drag between two points to measure distance & angle |
+| **`Ctrl+Click` / `Shift+Click`** (Gallery) | Multi-select individual items or contiguous ranges for batch ops or Dual Compare |
+| **Eyedropper / Ruler** (`Shift+I`) | Click/Enter to copy color (arrow keys nudge `1px`/`10px`); Ruler drag with `Shift` 0°/45°/90° snap, drag endpoints, click badge to copy, right-click exits |
 | **Wheel / Trackpad Pinch** | Cursor-anchored zoom (vertical scroll in **Fit Width `2`**; adjusts radius in **Spot Heal**; switchable to navigation in Settings) |
 | **Two-Finger Horizontal Swipe** | Next / previous image navigation |
 | **Left / Middle / Right Drag** | Smooth pan when zoomed (`Space + Drag` inside Annotate) |

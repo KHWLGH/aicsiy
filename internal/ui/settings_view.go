@@ -198,7 +198,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						if prevCM != st.Settings.ColorManagement {
 							st.ReloadColorManagedImages()
 						}
-						c.Toast(a.tr().ToastSettingsReset)
+						a.notify(c, a.tr().ToastSettingsReset)
 					}
 				})
 		})
@@ -319,15 +319,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 		})
 	})
 
-	// Card 2a: Quick Triage Preset Folders (1–9 slots: browse, replace, clear)
-	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.TriageSettingsTitle)
-		settingsGroup(c, "set-grp-triage", incContrast, func() {
-			a.buildSettingsTriageFoldersCard(c)
-		})
-	})
-
-	// Card 2b: Archive Browsing (7-Zip / NanaZip Engine Status + Solid Spill Cache Quota)
+	// Card 2: Archive Browsing (7-Zip / NanaZip Engine Status + Solid Spill Cache Quota)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecArchive)
 		settingsGroup(c, "set-grp-archive", incContrast, func() {
@@ -469,13 +461,13 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 										if err := st.Host.UnregisterFileAssociations(); err != nil {
 											a.toastError(c, tr.ToastAssocFailed+err.Error())
 										} else {
-											c.Toast(tr.ToastAssocRemoved)
+											a.notify(c, tr.ToastAssocRemoved)
 										}
 									} else {
 										if err := st.Host.RegisterFileAssociations(); err != nil {
 											a.toastError(c, tr.ToastAssocFailed+err.Error())
 										} else {
-											c.Toast(tr.ToastAssocDone)
+											a.notify(c, tr.ToastAssocDone)
 										}
 									}
 									a.fileAssocCached = st.Host.IsFileAssociated()
@@ -564,13 +556,13 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 											if err := thHost.UnregisterShellThumb(); err != nil {
 												a.toastError(c, tr.ToastShellThumbFailed+err.Error())
 											} else {
-												c.Toast(tr.ToastShellThumbDisabled)
+												a.notify(c, tr.ToastShellThumbDisabled)
 											}
 										} else {
 											if err := thHost.RegisterShellThumb(); err != nil {
 												a.toastError(c, tr.ToastShellThumbFailed+err.Error())
 											} else {
-												c.Toast(tr.ToastShellThumbEnabled)
+												a.notify(c, tr.ToastShellThumbEnabled)
 											}
 										}
 										a.shellThumbCached = thHost.IsShellThumbRegistered()
@@ -1310,7 +1302,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 			if starBtn.Clicked() {
 				if err := platform.OpenExternalURL(platform.RepoURL); err != nil {
 					c.WriteClipboard(platform.RepoURL)
-					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, platform.RepoURL))
+					a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, platform.RepoURL))
 				}
 			}
 		})
@@ -1536,7 +1528,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 									if openBtn.Clicked() {
 										if err := platform.OpenExternalURL(upInfo.ReleaseURL); err != nil {
 											c.WriteClipboard(upInfo.ReleaseURL)
-											c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, upInfo.ReleaseURL))
+											a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, upInfo.ReleaseURL))
 										}
 									}
 								}
@@ -1661,7 +1653,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 							tr.AboutArchLabel, runtimeInfo,
 							tr.AboutEngineLabel, tr.AboutEngineVal)
 						c.WriteClipboard(info)
-						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, "aicsiy "+app.VersionTag))
+						a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, "aicsiy "+app.VersionTag))
 					}
 				})
 
@@ -1869,7 +1861,7 @@ func (a *AppUI) cancelUpdateDownload() {
 func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.UpdateHost, downloadedPath string) {
 	if a.saveInFlight.Load() {
 		if c != nil {
-			c.Toast(a.tr().SaveInProgressToast)
+			a.notify(c, a.tr().SaveInProgressToast)
 		}
 		return
 	}
@@ -1888,7 +1880,7 @@ func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.Update
 		if updHost != nil {
 			updHost.RelaunchApp()
 		} else if c != nil {
-			c.Toast(a.tr().AboutDownloadedReady)
+			a.notify(c, a.tr().AboutDownloadedReady)
 		}
 	}
 	if a.hasUnsavedEdits() {
@@ -2065,103 +2057,6 @@ func (a *AppUI) buildArchiveEncodingRow(c *myui.Context) {
 		})
 }
 
-func (a *AppUI) buildSettingsTriageFoldersCard(c *myui.Context) {
-	st := a.State
-	tr := a.tr()
-
-	setTriageSlot := func(idx int, dir string) {
-		clean := strings.TrimSpace(dir)
-		if clean == "" {
-			return
-		}
-		clean = filepath.Clean(clean)
-		folders := append([]string(nil), st.Settings.TriageFolders...)
-		if idx >= 0 && idx < len(folders) {
-			folders[idx] = clean
-		} else if len(folders) < app.MaxTriageFolders {
-			folders = append(folders, clean)
-		}
-		st.Settings.TriageFolders = folders
-		st.Settings.Sanitize()
-		st.PersistSettings()
-	}
-	clearTriageSlot := func(idx int) {
-		if idx < 0 || idx >= len(st.Settings.TriageFolders) {
-			return
-		}
-		folders := append([]string(nil), st.Settings.TriageFolders[:idx]...)
-		folders = append(folders, st.Settings.TriageFolders[idx+1:]...)
-		st.Settings.TriageFolders = folders
-		st.Settings.Sanitize()
-		st.PersistSettings()
-	}
-
-	myui.Column(c.Key("set-triage-wrap")).
-		FillWidth().Padding(12, settingsRowPadX).Gap(10).
-		Children(func() {
-			myui.Row(c).FillWidth().Gap(12).AlignItems(myui.Center).Children(func() {
-				myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					myui.Text(c, tr.TriageSettingsTitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
-					myui.Text(c, tr.TriageSettingsSub).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
-				})
-				if len(st.Settings.TriageFolders) < app.MaxTriageFolders && st.Host != nil {
-					addBtn := settingsInlineBtn(c, "triage-add-slot", IconPlus, tr.TriageAssignFolder, 28)
-					if addBtn.Clicked() {
-						st.Host.OpenFolderDialog(func(dir string) {
-							setTriageSlot(-1, dir)
-						})
-					}
-				}
-			})
-
-			if len(st.Settings.TriageFolders) > 0 {
-				myui.Column(c.Key("set-triage-list")).FillWidth().Gap(5).Children(func() {
-					for i, dir := range st.Settings.TriageFolders {
-						i, dir := i, dir
-						row := myui.Row(c.Key(fmt.Sprintf("triage-slot-%d", i))).
-							FillWidth().Height(34).Padding(0, 8, 0, 10).Gap(8).
-							AlignItems(myui.Center).Radius(RadiusControl).
-							Background(ColorSurfaceSubtle).Border(1, ColorHairline)
-						row.Children(func() {
-							myui.Box(c).Size(20, 20).Center().Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-								myui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(10.5).Font(FontMono).FontWeight(600).TextColor(ColorAccentBright).NoWrap()
-							})
-							myui.Text(c, dir).Grow(1).MinWidth(0).FontSize(11.5).Font(FontMono).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Tooltip(dir)
-							if st.Host != nil {
-								pickBtn := myui.Box(c.Key(fmt.Sprintf("triage-pick-%d", i))).
-									Size(24, 24).Center().Radius(RadiusSubControl).Shrink(0).
-									Cursor(myui.CursorPointer).Tooltip(tr.TriagePickFolder).Label(fmt.Sprintf("%s %d", tr.TriagePickFolder, i+1))
-								if pickBtn.Hovered() {
-									pickBtn.Background(ColorChromeHoverBg)
-								}
-								pickBtn.Children(func() {
-									myui.Icon(c, IconFolder).Size(12.5, 12.5).TextColor(ColorTextSecondary)
-								})
-								if pickBtn.Clicked() {
-									st.Host.OpenFolderDialog(func(picked string) {
-										setTriageSlot(i, picked)
-									})
-								}
-							}
-							clrBtn := myui.Box(c.Key(fmt.Sprintf("triage-clear-%d", i))).
-								Size(24, 24).Center().Radius(RadiusSubControl).Shrink(0).
-								Cursor(myui.CursorPointer).Tooltip(tr.TriageClearSlot).Label(fmt.Sprintf("%s %d", tr.TriageClearSlot, i+1))
-							if clrBtn.Hovered() {
-								clrBtn.Background(ColorChromeHoverBg)
-							}
-							clrBtn.Children(func() {
-								myui.Icon(c, IconWinClose).Size(10.5, 10.5).TextColor(ColorTextMuted)
-							})
-							if clrBtn.Clicked() {
-								clearTriageSlot(i)
-							}
-						})
-					}
-				})
-			}
-		})
-}
-
 func (a *AppUI) launchDownloadedUpdate(c *myui.Context, updHost app.UpdateHost, downloadedPath string, info platform.UpdateInfo) {
 	if !platform.IsInstallerPackage(downloadedPath) {
 		if err := openLocalUpdateFile(downloadedPath); err != nil {
@@ -2175,7 +2070,7 @@ func (a *AppUI) launchDownloadedUpdate(c *myui.Context, updHost app.UpdateHost, 
 	}
 	if a.saveInFlight.Load() {
 		if c != nil {
-			c.Toast(a.tr().SaveInProgressToast)
+			a.notify(c, a.tr().SaveInProgressToast)
 		}
 		return
 	}

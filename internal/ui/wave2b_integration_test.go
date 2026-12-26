@@ -3,7 +3,6 @@ package ui
 import (
 	"image/color"
 	"math"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -19,50 +18,11 @@ func TestWave2BRootIntegrationWiring(t *testing.T) {
 	p2 := filepath.Join(dir, "02_beta.png")
 	writeTestPNG(t, p1, 120, 80, color.RGBA{R: 180, G: 90, B: 60, A: 255})
 	writeTestPNG(t, p2, 120, 80, color.RGBA{R: 60, G: 140, B: 200, A: 255})
-	triageDest := filepath.Join(t.TempDir(), "sorted")
-	if err := os.MkdirAll(triageDest, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
 	_, st, ui := newWave2BApp(t, p1)
-	st.Settings.TriageFolders = []string{triageDest}
 	tt := myui.NewTester(ui.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Inspect mode ShortcutQuickTriage (M) opens triage modal rendered via root.View,
-	//    and Escape cleanly dismisses it via root.go.
-	tt.Key(0, myui.KeyM)
-	tt.Frame()
-	if !ui.triageModalOpen() {
-		t.Fatal("expected M in Inspect mode to open quick triage modal")
-	}
-	if _, ok := tt.Find(ui.tr().TriageTitle); !ok {
-		t.Fatal("expected quick triage modal to render inside root.View")
-	}
-	tt.Key(0, myui.KeyEscape)
-	tt.Frame()
-	if ui.triageModalOpen() {
-		t.Fatal("expected Escape to dismiss quick triage modal")
-	}
-
-	// 2. Quick Triage move + non-edit Ctrl+Z invokes undoLastTriage() via root.go.
-	tt.Key(0, myui.KeyM)
-	tt.Frame()
-	if !ui.handleTriageKey(myui.Key1, 0) {
-		t.Fatal("expected slot 1 key to triage current file")
-	}
-	tt.Frame()
-	movedDst := filepath.Join(triageDest, filepath.Base(p1))
-	if _, err := os.Stat(movedDst); err != nil {
-		t.Fatalf("expected triaged file at %s: %v", movedDst, err)
-	}
-	tt.Key(myui.Ctrl, myui.KeyZ)
-	tt.Frame()
-	if _, err := os.Stat(p1); err != nil {
-		t.Fatalf("expected non-edit Ctrl+Z to undo last triage back to %s: %v", p1, err)
-	}
-
-	// 3. Batch modal renders via root.View and Escape dismisses it.
+	// 1. Batch modal renders via root.View and Escape dismisses it.
 	if !ui.openBatchRename([]string{p1, p2}) {
 		t.Fatal("expected openBatchRename to succeed")
 	}
@@ -157,16 +117,20 @@ func TestWave2BRootIntegrationWiring(t *testing.T) {
 	st.ExitQuickEdit()
 	tt.Frame()
 
-	// 7. Command Palette exposes Quick Triage, Export with Options, Date Taken & Shuffle sort,
-	//    and executing cmd-export-options opens the unified export options dialog.
+	// 7. Command Palette exposes Export with Options, Date Taken & Shuffle sort (and omits removed Triage/Culling commands).
 	entries := ui.buildPaletteEntries()
 	byID := make(map[string]paletteEntry, len(entries))
 	for _, e := range entries {
 		byID[e.id] = e
 	}
-	for _, wantID := range []string{"cmd-quick-triage", "cmd-export-options", "cmd-sort-date-taken", "cmd-sort-shuffle"} {
+	for _, wantID := range []string{"cmd-export-options", "cmd-sort-date-taken", "cmd-sort-shuffle"} {
 		if _, ok := byID[wantID]; !ok {
 			t.Fatalf("expected Command Palette to expose %q", wantID)
+		}
+	}
+	for _, goneID := range []string{"cmd-quick-triage", "cmd-cull-pick", "cmd-cull-reject", "cmd-cull-clear"} {
+		if _, ok := byID[goneID]; ok {
+			t.Fatalf("expected removed command %q to be absent from Command Palette", goneID)
 		}
 	}
 	byID["cmd-export-options"].run(nil)

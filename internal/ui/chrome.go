@@ -216,7 +216,6 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 		a.exifEditModalOpen() ||
 		a.ocrQRModalOpen() ||
 		a.wallpaper.open ||
-		a.triageModalOpen() ||
 		a.batchModalOpen() ||
 		a.savePrompt != savePromptNone ||
 		len(a.pendingOpenPaths) > 0

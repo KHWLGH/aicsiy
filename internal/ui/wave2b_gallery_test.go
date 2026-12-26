@@ -20,7 +20,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// wave2bView renders the root view (which wires both triage and batch modals into root.go).
+// wave2bView renders the root view (which wires gallery popovers and batch modals into root.go).
 func wave2bView(a *AppUI) func(c *myui.Context) {
 	return a.View
 }
@@ -90,9 +90,16 @@ func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 	tt := myui.NewTester(wave2bView(ui), 1280, 800)
 	tt.Frame()
 
-	// Filter capsules sit beside the search box at wide widths.
+	// Filter dropdown button opens the popover with type filters, density & select actions.
+	if err := tt.Click(tr.GalleryFilterBtn); err != nil {
+		t.Fatalf("click Filter dropdown: %v", err)
+	}
+	tt.Frame()
+	if !ui.w2b().filterPopoverOpen {
+		t.Fatal("expected filter popover to open")
+	}
 	if err := tt.Click(tr.FilterRAW); err != nil {
-		t.Fatalf("click RAW filter capsule: %v", err)
+		t.Fatalf("click RAW filter option: %v", err)
 	}
 	tt.Frame()
 	if st.Playlist.FilterKind() != app.FilterRAW || len(st.Playlist.Filter("")) != 1 {
@@ -112,16 +119,47 @@ func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Narrow windows move the filter capsule into the Light Table toolbar.
-	tt.SetSize(1000, 800)
+	// Mutual exclusion: opening Sort popover closes Filter popover.
+	sortWideLabel := gallerySortLabel(tr, st.Settings.SortMode) + " ↑"
+	if st.Settings.SortDesc {
+		sortWideLabel = gallerySortLabel(tr, st.Settings.SortMode) + " ↓"
+	}
+	if err := tt.Click(sortWideLabel); err != nil {
+		t.Fatalf("click Sort dropdown %q: %v", sortWideLabel, err)
+	}
 	tt.Frame()
-	if _, ok := tt.Find(tr.FilterAnimated); !ok {
-		t.Fatalf("expected filter capsule inside gallery toolbar on narrow window")
+	if ui.w2b().filterPopoverOpen || !ui.w2b().sortPopoverOpen {
+		t.Fatalf("expected mutual exclusion: filter=%v sort=%v", ui.w2b().filterPopoverOpen, ui.w2b().sortPopoverOpen)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if ui.w2b().sortPopoverOpen {
+		t.Fatal("expected Escape to close Sort popover")
+	}
+
+	// Narrow windows keep a single-row top bar with compact Filter & Sort dropdowns (no second-row toolbar).
+	for _, nw := range []int{1000, 800} {
+		tt.SetSize(nw, 800)
+		tt.Frame()
+		if _, ok := tt.Find(tr.GalleryFilterBtn); !ok {
+			t.Fatalf("winW=%d missing compact Filter button", nw)
+		}
+		sortCompact := tr.GallerySortBtn + " ↑"
+		if st.Settings.SortDesc {
+			sortCompact = tr.GallerySortBtn + " ↓"
+		}
+		if _, ok := tt.Find(sortCompact); !ok {
+			t.Fatalf("winW=%d missing compact Sort button %q", nw, sortCompact)
+		}
 	}
 	tt.SetSize(1280, 800)
 	tt.Frame()
 
-	// Extended sort modes: Date Taken + Shuffle with Reshuffle.
+	// Extended sort modes inside Sort dropdown: Date Taken + Shuffle with Reshuffle.
+	if err := tt.Click(sortWideLabel); err != nil {
+		t.Fatalf("open Sort dropdown: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click(tr.SortByDateTaken); err != nil {
 		t.Fatalf("click Date Taken sort: %v", err)
 	}
@@ -129,6 +167,10 @@ func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 	if st.Settings.SortMode != app.SortByDateTaken || !st.Settings.SortDesc {
 		t.Fatalf("expected SortByDateTaken desc, got mode=%v desc=%v", st.Settings.SortMode, st.Settings.SortDesc)
 	}
+	if err := tt.Click(tr.SortByDateTaken + " ↓"); err != nil {
+		t.Fatalf("reopen Sort dropdown: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click(tr.SortByShuffle); err != nil {
 		t.Fatalf("click Shuffle sort: %v", err)
 	}
@@ -137,6 +179,10 @@ func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 		t.Fatalf("expected SortByShuffle, got %v", st.Settings.SortMode)
 	}
 	seed := st.Playlist.ShuffleSeed()
+	if err := tt.Click(tr.SortByShuffle); err != nil {
+		t.Fatalf("reopen Sort dropdown in shuffle mode: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click(tr.ReshuffleBtn); err != nil {
 		t.Fatalf("click Reshuffle: %v", err)
 	}
@@ -174,7 +220,7 @@ func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 	if n := ui.gallerySelectedCount(); n != 4 {
 		t.Fatalf("Ctrl+A expected 4 selected, got %d", n)
 	}
-	for _, lbl := range []string{tr.GalleryBatchTrash, tr.GalleryBatchRename, tr.GalleryBatchConvert, tr.TriageTitle} {
+	for _, lbl := range []string{tr.GalleryBatchTrash, tr.GalleryBatchRename, tr.GalleryBatchConvert} {
 		if _, ok := tt.Find(lbl); !ok {
 			t.Fatalf("batch bar missing %q", lbl)
 		}
@@ -187,17 +233,23 @@ func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 		t.Fatalf("expected selection cleared")
 	}
 
-	// Density: segmented control + Ctrl+wheel.
+	// Density: segmented control inside Filter dropdown + Ctrl+wheel.
 	if ui.galleryTileWidth() != 164 {
 		t.Fatalf("default density should be 164, got %v", ui.galleryTileWidth())
 	}
-	if err := tt.Click("228 px"); err != nil {
+	if err := tt.Click(tr.GalleryFilterBtn); err != nil {
+		t.Fatalf("open Filter dropdown for density: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(tr.GalleryDensityLarge); err != nil {
 		t.Fatalf("click large density: %v", err)
 	}
 	tt.Frame()
 	if ui.galleryTileWidth() != 228 {
 		t.Fatalf("expected large density 228, got %v", ui.galleryTileWidth())
 	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
 	g := galleryGeom{padX: 20, topPad: 10, gap: 10, cardH: 100, rowStride: 110, cols: 4, startIdx: 0, count: 4}
 	ui.galleryContentInput(myui.InputEvent{Kind: myui.InputScroll, DY: 3, Mods: myui.Ctrl}, g, 1000, matches)
 	ui.galleryContentInput(myui.InputEvent{Kind: myui.InputScroll, DY: 3, Mods: myui.Ctrl}, g, 1000, matches)
@@ -243,7 +295,7 @@ func TestWave2BGalleryItemQuickMenu(t *testing.T) {
 		t.Fatalf("right-click gallery tile: %v", err)
 	}
 	tt.Frame()
-	for _, lbl := range []string{tr.OpenImageAction, tr.MenuCompareWithCur, tr.MenuCopyFile, tr.MenuQuickTriage, tr.MenuRenameFile, tr.MenuShowInFolder, tr.MenuMoveToTrash} {
+	for _, lbl := range []string{tr.OpenImageAction, tr.MenuCompareWithCur, tr.MenuCopyFile, tr.MenuRenameFile, tr.MenuShowInFolder, tr.MenuMoveToTrash} {
 		if _, ok := tt.Find(lbl); !ok {
 			t.Fatalf("gallery quick menu missing %q (texts=%v)", lbl, tt.Texts())
 		}
@@ -255,30 +307,8 @@ func TestWave2BGalleryItemQuickMenu(t *testing.T) {
 	if !platform.EqualPath(host.revealedPath, p2) {
 		t.Fatalf("expected reveal of %s, got %s", p2, host.revealedPath)
 	}
-	if err := tt.RightClick("02_b.png"); err != nil {
-		t.Fatalf("right-click gallery tile again: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click(tr.MenuQuickTriage); err != nil {
-		t.Fatalf("click quick triage: %v", err)
-	}
-	tt.Frame()
-	if !ui.triageModalOpen() {
-		t.Fatalf("expected quick triage dialog to open from the item menu")
-	}
-	if got := ui.triageTargets(); len(got) != 1 || !platform.EqualPath(got[0], p2) {
-		t.Fatalf("triage target mismatch: %v", got)
-	}
-	if _, ok := tt.Find(tr.TriageTitle); !ok {
-		t.Fatalf("triage dialog not rendered")
-	}
-	tt.Key(0, myui.KeyEscape)
-	tt.Frame()
-	if ui.triageModalOpen() {
-		t.Fatalf("Esc should close the triage dialog")
-	}
 
-	// Filmstrip item right-click exposes the same complete 7-action quick menu.
+	// Filmstrip item right-click exposes the same complete 6-action quick menu.
 	st.GalleryOpen = false
 	st.Settings.ShowFilmstrip = true
 	tt.Frame()
@@ -286,7 +316,7 @@ func TestWave2BGalleryItemQuickMenu(t *testing.T) {
 		t.Fatalf("right-click filmstrip item: %v", err)
 	}
 	tt.Frame()
-	for _, lbl := range []string{tr.OpenImageAction, tr.MenuCompareWithCur, tr.MenuCopyFile, tr.MenuQuickTriage, tr.MenuRenameFile, tr.MenuShowInFolder, tr.MenuMoveToTrash} {
+	for _, lbl := range []string{tr.OpenImageAction, tr.MenuCompareWithCur, tr.MenuCopyFile, tr.MenuRenameFile, tr.MenuShowInFolder, tr.MenuMoveToTrash} {
 		if _, ok := tt.Find(lbl); !ok {
 			t.Fatalf("filmstrip quick menu missing %q (texts=%v)", lbl, tt.Texts())
 		}
@@ -453,96 +483,6 @@ func TestWave2BBatchConvertResizeRecipeAndCancel(t *testing.T) {
 	}
 	if ui.batchModalOpen() {
 		t.Fatalf("dialog should close after a clean batch convert")
-	}
-}
-
-func TestWave2BQuickTriageMoveCopyAndUndo(t *testing.T) {
-	dir := t.TempDir()
-	dest := t.TempDir()
-	p1 := filepath.Join(dir, "a.png")
-	p2 := filepath.Join(dir, "b.png")
-	p3 := filepath.Join(dir, "c.png")
-	for _, p := range []string{p1, p2, p3} {
-		writeTestPNG(t, p, 40, 30, color.RGBA{R: 90, G: 90, B: 90, A: 255})
-	}
-	host, st, ui := newWave2BApp(t, p1)
-	tr := i18n.Get(i18n.LangEN)
-
-	if !ui.assignTriageFolder(0, dest) || ui.triageFolder(0) != filepath.Clean(dest) {
-		t.Fatalf("assign slot 1 failed: %v", st.Settings.TriageFolders)
-	}
-	ui.openTriageModal(nil)
-	if !ui.triageModalOpen() {
-		t.Fatalf("open triage for current image failed")
-	}
-	tt := myui.NewTester(wave2bView(ui), 1280, 800)
-	tt.Frame()
-	if _, ok := tt.Find(tr.TriageMoveMode); !ok {
-		t.Fatalf("triage dialog not rendered")
-	}
-	if _, ok := tt.Find("1 · " + filepath.Base(dest)); !ok {
-		t.Fatalf("slot 1 card missing")
-	}
-
-	// Press 1: move the current image.
-	tt.Key(0, myui.Key1)
-	tt.Frame()
-	moved := filepath.Join(dest, "a.png")
-	if !wave2bFileExists(moved) || wave2bFileExists(p1) {
-		t.Fatalf("expected a.png moved to slot folder")
-	}
-	if st.Playlist.Len() != 2 || st.Playlist.IndexOf(p1) >= 0 {
-		t.Fatalf("moved file must leave the playlist, len=%d", st.Playlist.Len())
-	}
-	if st.TriageUndo.Len() != 1 || ui.triageModalOpen() {
-		t.Fatalf("expected undo record and closed dialog")
-	}
-	if !wave2bHasToast(tt, ui, fmt.Sprintf(tr.ToastTriageMovedFmt, 1, filepath.Base(dest))) {
-		t.Fatalf("missing move toast: pending=%v texts=%v", wave2bToasts(ui), tt.Texts())
-	}
-
-	// Undo the move.
-	if !ui.undoLastTriage() {
-		t.Fatalf("undo failed")
-	}
-	if !wave2bFileExists(p1) || wave2bFileExists(moved) {
-		t.Fatalf("undo should restore a.png")
-	}
-	if st.Playlist.IndexOf(p1) < 0 {
-		t.Fatalf("restored file should be back in the playlist")
-	}
-	if !wave2bHasToast(nil, ui, fmt.Sprintf(tr.ToastTriageUndoneFmt, 1)) {
-		t.Fatalf("missing undo toast")
-	}
-
-	// Copy mode for a multi-selection via the dialog key handler.
-	ui.openTriageModalForPaths([]string{p2, p3})
-	ui.w2b().triage.copyMode = true
-	if !ui.handleTriageKey(myui.Key1, 0) {
-		t.Fatalf("handleTriageKey should consume 1")
-	}
-	if !wave2bFileExists(filepath.Join(dest, "b.png")) || !wave2bFileExists(filepath.Join(dest, "c.png")) || !wave2bFileExists(p2) {
-		t.Fatalf("copy mode should duplicate files and keep originals")
-	}
-	if !ui.undoLastTriage() || wave2bFileExists(filepath.Join(dest, "b.png")) {
-		t.Fatalf("undo copy should remove the copies")
-	}
-	if ui.undoLastTriage() {
-		t.Fatalf("undo stack should now be empty")
-	}
-
-	// Empty slot opens the folder picker; clear slot unbinds.
-	ui.openTriageModal(nil)
-	before := host.openFolderCalled
-	ui.handleTriageKey(myui.Key5, 0)
-	if host.openFolderCalled != before+1 {
-		t.Fatalf("empty slot should open the folder picker")
-	}
-	if !ui.handleTriageKey(myui.KeyEscape, 0) || ui.triageModalOpen() {
-		t.Fatalf("Esc should close the dialog")
-	}
-	if !ui.clearTriageFolder(0) || len(st.Settings.TriageFolders) != 0 {
-		t.Fatalf("clear slot failed: %v", st.Settings.TriageFolders)
 	}
 }
 

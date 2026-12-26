@@ -526,11 +526,6 @@ func (a *AppUI) clearGraderAssetRefs() {
 	if a.compareGrader != nil {
 		a.compareGrader.ClearAssetRefs()
 	}
-	for _, g := range a.compareUI.quadGraders {
-		if g != nil {
-			g.ClearAssetRefs()
-		}
-	}
 }
 
 func (a *AppUI) deferDisposeBitmaps(bmps ...*myui.Bitmap) {
@@ -1088,10 +1083,6 @@ func NewAppUI(state *app.State) *AppUI {
 				if p := ast.EnsurePlayer(); p != nil && p.Playing() {
 					p.Pause()
 				}
-				if a.animEditNotedPath != ast.Path {
-					a.animEditNotedPath = ast.Path
-					a.pushToast(a.tr().ToastAnimStaticNote)
-				}
 			}
 		}
 	}
@@ -1102,22 +1093,7 @@ func NewAppUI(state *app.State) *AppUI {
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
 	}
-	state.OnNavBoundary = func(wrapped bool, toStart bool) {
-		if state.SlideshowActive {
-			return
-		}
-		tr := a.tr()
-		switch {
-		case wrapped && toStart:
-			a.pushToast(tr.ToastWrapToFirst)
-		case wrapped && !toStart:
-			a.pushToast(tr.ToastWrapToLast)
-		case !wrapped && toStart:
-			a.pushToast(tr.ToastAtFirstImage)
-		default:
-			a.pushToast(tr.ToastAtLastImage)
-		}
-	}
+	state.OnNavBoundary = nil
 	state.OnFileReloaded = func(path string) {
 		a.metaStore.Invalidate(path)
 		a.thumbStore.Invalidate(path)
@@ -1272,6 +1248,10 @@ func (a *AppUI) dismissTransientPopovers() {
 	a.ctxMenuOpen = false
 	a.annotateUI.FontPickerOpen = false
 	a.annotateUI.FontSearchQuery = ""
+	if ws := a.w2b(); ws != nil {
+		ws.filterPopoverOpen = false
+		ws.sortPopoverOpen = false
+	}
 }
 
 // ToggleSettings opens or closes Settings using the same mutual-exclusion path as Ctrl+,.
@@ -1631,7 +1611,7 @@ func (a *AppUI) canRedo() bool {
 	return len(a.editRedo) > 0 || a.Annotations.CanRedo()
 }
 
-func (a *AppUI) performUndo(c *myui.Context) bool {
+func (a *AppUI) performUndo(_ *myui.Context) bool {
 	a.scrollUndoKey = ""
 	a.scrollUndoAt = time.Time{}
 	a.commitPendingText()
@@ -1639,16 +1619,10 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 		(a.hasPendingCrop() || !a.Recipe.EffectiveCropBase().EqualApprox(a.Recipe.Crop)) {
 		a.syncCropDraftFromRecipe()
 		a.State.Viewport.Fit()
-		if c != nil {
-			c.Toast(a.tr().Undo)
-		}
 		return true
 	}
 	if a.State.Mode == app.ModeAnnotate && a.Annotations.Undo() {
 		a.annotateUI.SelectedIdx = -1
-		if c != nil {
-			c.Toast(a.tr().ToastUndoAnn)
-		}
 		return true
 	}
 	if len(a.editUndo) > 0 {
@@ -1657,34 +1631,21 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 		last := a.editUndo[len(a.editUndo)-1]
 		a.editUndo = a.editUndo[:len(a.editUndo)-1]
 		a.applyEditSnapshot(last)
-		if c != nil {
-			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
-				c.Toast(a.tr().ToastUndoAnn)
-			} else {
-				c.Toast(a.tr().Undo)
-			}
-		}
 		return true
 	}
 	if a.Annotations.Undo() {
 		a.annotateUI.SelectedIdx = -1
-		if c != nil {
-			c.Toast(a.tr().ToastUndoAnn)
-		}
 		return true
 	}
 	return false
 }
 
-func (a *AppUI) performRedo(c *myui.Context) bool {
+func (a *AppUI) performRedo(_ *myui.Context) bool {
 	a.scrollUndoKey = ""
 	a.scrollUndoAt = time.Time{}
 	a.commitPendingText()
 	if a.State.Mode == app.ModeAnnotate && a.Annotations.Redo() {
 		a.annotateUI.SelectedIdx = -1
-		if c != nil {
-			c.Toast(a.tr().ToastRedoAnn)
-		}
 		return true
 	}
 	if len(a.editRedo) > 0 {
@@ -1693,20 +1654,10 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 		next := a.editRedo[len(a.editRedo)-1]
 		a.editRedo = a.editRedo[:len(a.editRedo)-1]
 		a.applyEditSnapshot(next)
-		if c != nil {
-			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
-				c.Toast(a.tr().ToastRedoAnn)
-			} else {
-				c.Toast(a.tr().Redo)
-			}
-		}
 		return true
 	}
 	if a.Annotations.Redo() {
 		a.annotateUI.SelectedIdx = -1
-		if c != nil {
-			c.Toast(a.tr().ToastRedoAnn)
-		}
 		return true
 	}
 	return false
@@ -1835,7 +1786,7 @@ func (a *AppUI) View(c *myui.Context) {
 	}
 	blockingModal := st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
 		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen ||
-		a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() ||
+		a.ocrQRModalOpen() || a.wallpaper.open || a.batchModalOpen() ||
 		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() || blockingModal {
 		a.origPillPressed = false
@@ -1849,6 +1800,7 @@ func (a *AppUI) View(c *myui.Context) {
 	a.pendingToasts = nil
 	a.toastMu.Unlock()
 	for _, qt := range queuedToasts {
+		a.copiedToastID = ""
 		c.AddToast(qt)
 	}
 
@@ -2139,9 +2091,6 @@ func (a *AppUI) View(c *myui.Context) {
 		if a.wallpaper.open {
 			a.buildWallpaperModal(c)
 		}
-		if a.triageModalOpen() {
-			a.buildTriageModal(c)
-		}
 		if a.batchModalOpen() {
 			a.buildBatchModal(c)
 		}
@@ -2166,90 +2115,110 @@ func (a *AppUI) View(c *myui.Context) {
 			})
 		}
 
-		// Upper-right frosted HUD Toast cleanly tucked below the 44px top bar
+		// Quiet bottom-center single-slot HUD pill (never stacks; normal notices pass through clicks)
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
+			if len(toasts) == 0 {
+				return
+			}
+			// Always show only the latest single notification (zero stacking).
+			t := toasts[len(toasts)-1]
 			rightPad := drawerW + 16
 			if st.SettingsOpen || st.GalleryOpen {
 				rightPad = 16
 			}
-			topPad := float32(52)
-			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
-				topPad = 360
+			bottomPad := float32(16)
+			switch {
+			case st.PureCanvas || st.SettingsOpen:
+				bottomPad = 16
+			case st.GalleryOpen:
+				if a.gallerySelectedCount() >= 2 || st.Playlist.Len() > galleryPageSize {
+					bottomPad = 68
+				}
+			case st.Mode == app.ModeQuickEdit || st.Mode == app.ModeAnnotate:
+				bottomPad = editBottomBarHeight + 12
+			case st.Mode == app.ModeInspect:
+				bottomPad = bottomBarHeight + 12
+				if st.Playlist.Len() > 1 && st.Settings.ShowFilmstrip && !st.Compare.Active && a.inspectChromeAlpha() > 0.05 {
+					bottomPad += filmstripBarHeight
+				}
 			}
 			tr := a.tr()
-			viewport.Padding(topPad, rightPad, 0, 16).Gap(6).
-				Justify(myui.Start).AlignItems(myui.End).
+			viewport.Padding(16, rightPad, bottomPad, 16).
+				Justify(myui.End).AlignItems(myui.Center).
 				PassThrough()
-			for _, t := range toasts {
-				t := t
-				isErr := a.isErrorToast(t)
-				fullText := t.Title
-				if t.Description != "" {
-					fullText += "\n" + t.Description
-				}
-				justCopied := a.copiedToastID == t.ID && c.Now().Sub(a.copiedToastAt) < 1500*time.Millisecond
-				if justCopied {
-					if rem := 1550*time.Millisecond - c.Now().Sub(a.copiedToastAt); rem > 0 {
-						c.After(rem)
-					}
-				}
 
+			isErr := a.isErrorToast(t)
+			fullText := t.Title
+			if t.Description != "" {
+				fullText += "\n" + t.Description
+			}
+			if !isErr {
+				// Quiet lightweight pill: no dot, no copy icon, no close button, click pass-through.
 				tp := myui.ToastBase(c, t)
 				tp.Root.Row().
-					MinHeight(34).MaxWidth(min(388, max(stageW-32, 200))).Padding(6, 7, 6, 12).Gap(6).
-					AlignItems(myui.Center)
-				a.styleAcrylicPopover(tp.Root, RadiusContainer)
+					Height(28).MaxWidth(min(340, max(stageW-32, 180))).Padding(0, 13).
+					AlignItems(myui.Center).PassThrough()
+				a.styleAcrylicPopover(tp.Root, 14)
 				tp.Root.Children(func() {
-					copyRow := myui.Row(c.Key("toast-copy-" + t.ID)).
-						Grow(1).Shrink(1).MinWidth(0).Gap(8).
-						AlignItems(myui.Center).
-						Cursor(myui.CursorPointer).
-						Tooltip(tr.ToastClickCopyTip).
-						Label(fullText)
-					copyHov := copyRow.Hovered()
-					copyRow.Children(func() {
-						if justCopied {
-							myui.Icon(c, IconCheck).Size(12, 12).TextColor(ColorAccentBright).Shrink(0)
-						} else {
-							dotCol := ColorAccentCyan
-							if isErr {
-								dotCol = myui.Hex("#F87171")
-							}
-							myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(dotCol).Shrink(0)
-						}
-						myui.Text(c, fullText).Grow(1).Shrink(1).MinWidth(0).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary)
-						if justCopied {
-							myui.Text(c, tr.ToastCopiedBadge).FontSize(10.5).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
-						} else if copyHov || isErr {
-							icoCol := ColorTextMuted
-							if copyHov {
-								icoCol = ColorTextPrimary
-							}
-							myui.Icon(c, IconCopy).Size(11.5, 11.5).TextColor(icoCol).Shrink(0)
-						}
-					})
-					if copyRow.Clicked() {
-						c.WriteClipboard(fullText)
-						a.copiedToastID = t.ID
-						a.copiedToastAt = c.Now()
-						c.After(1550 * time.Millisecond)
-					}
-
-					closeBtn := tp.CloseButton().
-						Size(22, 22).Radius(RadiusControl).Center().Shrink(0).
-						Cursor(myui.CursorPointer).
-						Tooltip(tr.ToastDismissTip).
-						Label(tr.ToastDismissTip + ": " + t.Title)
-					closeCol := ColorTextMuted
-					if closeBtn.Hovered() {
-						closeBtn.Background(ColorPillHover)
-						closeCol = ColorTextPrimary
-					}
-					closeBtn.Children(func() {
-						myui.Icon(c, IconWinClose).Size(10, 10).TextColor(closeCol)
-					})
+					myui.Text(c, fullText).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).
+						SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
 				})
+				return
 			}
+
+			justCopied := a.copiedToastID == t.ID && c.Now().Sub(a.copiedToastAt) < 1500*time.Millisecond
+			if justCopied {
+				if rem := 1550*time.Millisecond - c.Now().Sub(a.copiedToastAt); rem > 0 {
+					c.After(rem)
+				}
+			}
+			tp := myui.ToastBase(c, t)
+			tp.Root.Row().
+				MinHeight(30).MaxWidth(min(400, max(stageW-32, 200))).Padding(5, 6, 5, 11).Gap(7).
+				AlignItems(myui.Center)
+			a.styleAcrylicPopover(tp.Root, 15)
+			tp.Root.Children(func() {
+				copyRow := myui.Row(c.Key("toast-copy-" + t.ID)).
+					Grow(1).Shrink(1).MinWidth(0).Gap(7).
+					AlignItems(myui.Center).
+					Cursor(myui.CursorPointer).
+					Tooltip(tr.ToastClickCopyTip).
+					Label(fullText)
+				copyHov := copyRow.Hovered()
+				copyRow.Children(func() {
+					if justCopied {
+						myui.Icon(c, IconCheck).Size(11.5, 11.5).TextColor(ColorAccentBright).Shrink(0)
+					} else {
+						myui.Box(c).Size(6, 6).Radius(3).Background(myui.Hex("#F87171")).Shrink(0)
+					}
+					myui.Text(c, fullText).Grow(1).Shrink(1).MinWidth(0).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary)
+					if justCopied {
+						myui.Text(c, tr.ToastCopiedBadge).FontSize(10.5).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+					} else if copyHov {
+						myui.Icon(c, IconCopy).Size(11, 11).TextColor(ColorTextPrimary).Shrink(0)
+					}
+				})
+				if copyRow.Clicked() {
+					c.WriteClipboard(fullText)
+					a.copiedToastID = t.ID
+					a.copiedToastAt = c.Now()
+					c.After(1550 * time.Millisecond)
+				}
+
+				closeBtn := tp.CloseButton().
+					Size(20, 20).Radius(10).Center().Shrink(0).
+					Cursor(myui.CursorPointer).
+					Tooltip(tr.ToastDismissTip).
+					Label(tr.ToastDismissTip + ": " + t.Title)
+				closeCol := ColorTextMuted
+				if closeBtn.Hovered() {
+					closeBtn.Background(ColorPillHover)
+					closeCol = ColorTextPrimary
+				}
+				closeBtn.Children(func() {
+					myui.Icon(c, IconWinClose).Size(9.5, 9.5).TextColor(closeCol)
+				})
+			})
 		})
 	})
 
@@ -2266,7 +2235,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Global / System shortcuts (matchShortcut guards plain single keys & text-editing chords inside text inputs).
 	// When a blocking modal is open, only allow toggling that modal, Fullscreen, or Escape below.
 	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen ||
-		a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() ||
+		a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.batchModalOpen() ||
 		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 ||
 		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen || a.compareUI.anyCtxOpen()
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
@@ -2280,15 +2249,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.ToggleGallery()
 		}
 		return
-	}
-	if st.GalleryOpen && !a.triageModalOpen() && !a.batchModalOpen() && !a.renameOpen && !a.confirmDeleteOpen && !a.confirmStripMetaOpen && !a.archivePwdOpen && !a.exifEditModalOpen() && !a.ocrQRModalOpen() && !a.wallpaper.open && a.savePrompt == savePromptNone && len(a.pendingOpenPaths) == 0 && !st.SettingsOpen && !st.PaletteOpen && !c.FocusTakesText() {
-		if a.matchShortcut(c, app.ShortcutQuickTriage, false) {
-			a.openQuickTriage()
-			return
-		}
-		if a.matchShortcut(c, app.ShortcutUndo, false) && a.undoLastTriage() {
-			return
-		}
 	}
 	if a.matchShortcut(c, app.ShortcutFullscreen, false) {
 		if st.Host != nil {
@@ -2351,14 +2311,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.requestSave(c)
 			return
 		}
-		if a.matchShortcut(c, app.ShortcutUndo, false) {
-			if a.isEditingMode() {
-				a.performUndo(c)
-				return
-			}
-			if a.undoLastTriage() {
-				return
-			}
+		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutUndo, false) {
+			a.performUndo(c)
+			return
 		}
 		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutRedo, false) {
 			a.performRedo(c)
@@ -2392,8 +2347,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			if !a.wallpaper.applying.Load() {
 				a.closeWallpaperModal()
 			}
-		case a.triageModalOpen():
-			a.handleTriageKey(myui.KeyEscape, 0)
 		case a.batchModalOpen():
 			a.handleBatchModalKey(myui.KeyEscape, 0)
 		case len(a.pendingOpenPaths) > 0:
@@ -2405,6 +2358,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			// Closed Fine-Zoom Popover cleanly without unwinding editing mode
 		case a.historyPopoverOpen:
 			a.historyPopoverOpen = false
+		case a.w2b().filterPopoverOpen || a.w2b().sortPopoverOpen:
+			a.w2b().filterPopoverOpen = false
+			a.w2b().sortPopoverOpen = false
 		case a.ctxMenuOpen:
 			a.ctxMenuOpen = false
 		case a.compareUI.anyCtxOpen():
@@ -2465,8 +2421,53 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen || a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.compareUI.anyCtxOpen() || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen || a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.batchModalOpen() || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.compareUI.anyCtxOpen() || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
+	}
+
+	// Eyedropper 1px/10px keyboard nudge + Enter copy; Ruler Backspace/Delete clear measurement.
+	if a.pixelInsp.active && st.Mode == app.ModeInspect && !st.Compare.Active && st.HasImage() {
+		if a.pixelInsp.tool == PixelToolEyedropper {
+			step := 1
+			if c.Modifiers()&myui.Shift != 0 {
+				step = 10
+			}
+			dx, dy := 0, 0
+			switch {
+			case c.Shortcut(0, myui.KeyLeft) || c.Shortcut(myui.Shift, myui.KeyLeft):
+				dx = -step
+			case c.Shortcut(0, myui.KeyRight) || c.Shortcut(myui.Shift, myui.KeyRight):
+				dx = step
+			case c.Shortcut(0, myui.KeyUp) || c.Shortcut(myui.Shift, myui.KeyUp):
+				dy = -step
+			case c.Shortcut(0, myui.KeyDown) || c.Shortcut(myui.Shift, myui.KeyDown):
+				dy = step
+			case c.Shortcut(0, myui.KeyEnter) && !c.ShortcutRepeated() && a.pixelInsp.hoverValid:
+				val := formatPixelCopyValue(a.pixelInsp.copyFormat, a.pixelInsp.r8, a.pixelInsp.g8, a.pixelInsp.b8, a.pixelInsp.a8, a.pixelInsp.hasAlpha)
+				c.WriteClipboard(val)
+				a.notify(c, fmt.Sprintf(a.tr().ToastCopiedFmt, val))
+				return
+			}
+			if dx != 0 || dy != 0 {
+				if _, ast, _ := st.CurrentAsset(); ast != nil {
+					dispRect := st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets)
+					a.nudgePixelInspector(ast, dispRect, dx, dy)
+				}
+				return
+			}
+		} else if a.pixelInsp.rulerActive && !c.ShortcutRepeated() {
+			if c.Shortcut(0, myui.KeyEnter) {
+				val := formatPixelRulerCopy(a.pixelInsp.startImgX, a.pixelInsp.startImgY, a.pixelInsp.endImgX, a.pixelInsp.endImgY)
+				c.WriteClipboard(val)
+				a.notify(c, fmt.Sprintf(a.tr().ToastCopiedFmt, val))
+				return
+			}
+			if c.Shortcut(0, myui.KeyBackspace) || c.Shortcut(0, myui.KeyDelete) {
+				a.pixelInsp.rulerActive = false
+				a.pixelInsp.rulerHoverHandle = 0
+				return
+			}
+		}
 	}
 
 	// Inspector drawer toggle (supports both configured key and default Alt+Enter)
@@ -2549,7 +2550,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		(c.Shortcut(0, myui.KeyDelete) || c.Shortcut(0, myui.KeyBackspace)) && !c.ShortcutRepeated() {
 		if a.Annotations.DeleteAt(a.annotateUI.SelectedIdx) {
 			a.annotateUI.SelectedIdx = -1
-			c.Toast(a.tr().ToastDeletedAnn)
 		}
 		return
 	}
@@ -2575,9 +2575,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Mode == app.ModeInspect && st.HasImage() && a.matchShortcut(c, app.ShortcutDualCompare, false) {
-		if st.ToggleCompare() {
-			c.Toast(a.tr().ToastCompareEntered)
-		}
+		st.ToggleCompare()
 		a.wakeChrome()
 		return
 	}
@@ -2588,53 +2586,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutToggleDualPage, false) {
-			layout := st.ToggleDualPage()
-			if layout == app.ReadingDualLTR {
-				c.Toast(a.tr().ToastDualPageLTR)
-			} else {
-				c.Toast(a.tr().ToastSinglePage)
-			}
+			st.ToggleDualPage()
 			a.wakeChrome()
 			return
-		}
-		if a.matchShortcut(c, app.ShortcutQuickTriage, false) {
-			a.openQuickTriage()
-			a.wakeChrome()
-			return
-		}
-	}
-	if st.Mode == app.ModeInspect && st.HasImage() {
-		if targetPath := a.activeTargetPath(); targetPath != "" {
-			if a.matchShortcut(c, app.ShortcutCullPick, false) {
-				a.applyCullingFlag(c, []string{targetPath}, app.MarkPick)
-				a.wakeChrome()
-				return
-			}
-			if a.matchShortcut(c, app.ShortcutCullReject, false) {
-				a.applyCullingFlag(c, []string{targetPath}, app.MarkReject)
-				a.wakeChrome()
-				return
-			}
-			if a.matchShortcut(c, app.ShortcutCullClear, false) {
-				a.clearCullingOnPaths(c, []string{targetPath})
-				a.wakeChrome()
-				return
-			}
-			cullRateIDs := [6]app.ShortcutID{
-				app.ShortcutCullRate0,
-				app.ShortcutCullRate1,
-				app.ShortcutCullRate2,
-				app.ShortcutCullRate3,
-				app.ShortcutCullRate4,
-				app.ShortcutCullRate5,
-			}
-			for rating, scID := range cullRateIDs {
-				if a.matchShortcut(c, scID, false) {
-					a.applyCullingRating(c, []string{targetPath}, rating)
-					a.wakeChrome()
-					return
-				}
-			}
 		}
 	}
 	if st.Mode == app.ModeInspect && st.Compare.Active {
@@ -2644,14 +2598,12 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutCompareFocus, false) {
-			nextSlot := st.CycleCompareFocus()
-			c.Toast(fmt.Sprintf(a.tr().ToastCompareFocusFmt, compareSlotTag(nextSlot)))
+			st.CycleCompareFocus()
 			a.wakeChrome()
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutCompareSwap, false) {
 			st.SwapCompareSlots()
-			c.Toast(a.tr().ToastCompareSwapped)
 			a.wakeChrome()
 			return
 		}
@@ -2665,9 +2617,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			if st.Compare.SyncLock {
 				pW, pH, pIns := a.currentComparePaneMetrics(stageW, stageH, insets)
 				a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
-				c.Toast(a.tr().ToastCompareSyncOn)
-			} else {
-				c.Toast(a.tr().ToastCompareSyncOff)
 			}
 			a.wakeChrome()
 			return
@@ -2677,7 +2626,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.toggleSlideshow(c)
 		return
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
+	if st.Mode == app.ModeInspect && !a.pixelInsp.active && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
 		if a.togglePlayPause() {
 			a.wakeChrome()
 			return
@@ -2765,11 +2714,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Toggle window AlwaysOnTop pin (in Inspect mode)
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPin, false) {
 		st.TogglePin()
-		if st.Pinned {
-			c.Toast(a.tr().ToastPinned)
-		} else {
-			c.Toast(a.tr().ToastUnpinned)
-		}
 		return
 	}
 
@@ -2819,14 +2763,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		st.Settings.Pixelated = st.Viewport.Pixelated
 		st.Compare.SlotA.Viewport.Pixelated = st.Settings.Pixelated
 		st.Compare.SlotB.Viewport.Pixelated = st.Settings.Pixelated
-		st.Compare.SlotC.Viewport.Pixelated = st.Settings.Pixelated
-		st.Compare.SlotD.Viewport.Pixelated = st.Settings.Pixelated
 		st.PersistSettings()
-		if st.Viewport.Pixelated {
-			c.Toast(a.tr().ToastPixelOn)
-		} else {
-			c.Toast(a.tr().ToastPixelOff)
-		}
 		return
 	}
 
@@ -2871,7 +2808,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Cycle theme mode (Follow System -> Dark -> Light)
 	if a.matchShortcut(c, app.ShortcutCycleBackdrop, false) {
 		st.CycleThemeMode()
-		c.Toast(fmt.Sprintf(a.tr().ToastBackdropFmt, a.themeLabel(st.ThemeMode)))
 		a.wakeChrome()
 		return
 	}
@@ -2911,25 +2847,18 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
 			st.CompareFocusedSlot().Viewport.FitWidth(pW, pH, fw, fh, pIns)
 			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
-			c.Toast(a.tr().ToastFitWidthOn)
 		}
 		a.wakeChrome()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutFitWidth, false) {
 		st.Viewport.FitWidth(stageW, stageH, imgW, imgH, insets)
-		c.Toast(a.tr().ToastFitWidthOn)
 		a.wakeChrome()
 		return
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutLockZoom, false) {
 		st.Settings.LockZoom = !st.Settings.LockZoom
 		st.PersistSettings()
-		if st.Settings.LockZoom {
-			c.Toast(a.tr().ToastLockZoomOn)
-		} else {
-			c.Toast(a.tr().ToastLockZoomOff)
-		}
 		a.wakeChrome()
 		return
 	}
@@ -2938,11 +2867,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		st.Settings.AlphaGridCustomized = true
 		st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
 		st.PersistSettings()
-		if st.Settings.AlphaGridLight {
-			c.Toast(a.tr().ToastAlphaLightOn)
-		} else {
-			c.Toast(a.tr().ToastAlphaLightOff)
-		}
 		a.wakeChrome()
 		return
 	}
@@ -3030,12 +2954,12 @@ func (a *AppUI) pasteFromClipboard(c *myui.Context) {
 	}
 	paths, ok := a.State.MaterializeClipboardTargets()
 	if !ok || len(paths) == 0 {
-		c.Toast(a.tr().ToastClipboardEmpty)
+		a.notify(c, a.tr().ToastClipboardEmpty)
 		return
 	}
 	if !a.State.HasImage() {
 		a.openTargetsInCurrentWindow(paths)
-		c.Toast(a.tr().ToastPastedImg)
+		a.notify(c, a.tr().ToastPastedImg)
 		return
 	}
 	a.requestOpenTargets(paths)
@@ -3244,11 +3168,7 @@ func (a *AppUI) clearRecentHistory(c *myui.Context) {
 			}()
 		}
 	}
-	if c != nil {
-		c.Toast(a.tr().ToastRecentCleared)
-	} else {
-		a.pushToast(a.tr().ToastRecentCleared)
-	}
+	a.notify(c, a.tr().ToastRecentCleared)
 }
 
 func (a *AppUI) openNewWindow(c *myui.Context, paths ...string) {
@@ -3397,11 +3317,7 @@ func (a *AppUI) trashImagePath(c *myui.Context, cur string) {
 		a.metaStore.Invalidate(cur)
 		a.invalidateThumbAlpha(cur)
 		a.State.RemovePathFromPlaylist(cur)
-		if ctx != nil {
-			ctx.Toast(fmt.Sprintf(tr.ToastTrashedFmt, name))
-		} else {
-			a.pushToast(fmt.Sprintf(tr.ToastTrashedFmt, name))
-		}
+		a.notify(ctx, fmt.Sprintf(tr.ToastTrashedFmt, name))
 	}
 	// Run Recycle Bin I/O off the UI thread on real desktop hosts (where ShellExtras is present)
 	// while keeping headless unit-test hosts deterministic & synchronous.
@@ -3446,11 +3362,7 @@ func (a *AppUI) permDeleteImagePath(c *myui.Context, cur string) {
 		a.metaStore.Invalidate(cur)
 		a.invalidateThumbAlpha(cur)
 		a.State.RemovePathFromPlaylist(cur)
-		if ctx != nil {
-			ctx.Toast(fmt.Sprintf(tr.ToastPermDeletedFmt, name))
-		} else {
-			a.pushToast(fmt.Sprintf(tr.ToastPermDeletedFmt, name))
-		}
+		a.notify(ctx, fmt.Sprintf(tr.ToastPermDeletedFmt, name))
 	}
 	if a.shellExtras() == nil {
 		defer a.deletingPaths.Delete(key)
@@ -3475,12 +3387,38 @@ func (a *AppUI) permDeleteImagePath(c *myui.Context, cur string) {
 	}()
 }
 
+const (
+	hudToastSlotID        = "hud-notice"
+	hudToastNormalTimeout = 1600 * time.Millisecond
+	hudToastErrorTimeout  = 5 * time.Second
+)
+
+func (a *AppUI) notify(c *myui.Context, msg string) {
+	if msg == "" {
+		return
+	}
+	if c == nil {
+		a.pushToast(msg)
+		return
+	}
+	a.copiedToastID = ""
+	c.AddToast(myui.Toast{
+		ID:      hudToastSlotID,
+		Title:   msg,
+		Timeout: hudToastNormalTimeout,
+	})
+}
+
 func (a *AppUI) pushToast(msg string) {
 	if msg == "" {
 		return
 	}
 	a.toastMu.Lock()
-	a.pendingToasts = append(a.pendingToasts, myui.Toast{ID: msg, Title: msg})
+	a.pendingToasts = []myui.Toast{{
+		ID:      hudToastSlotID,
+		Title:   msg,
+		Timeout: hudToastNormalTimeout,
+	}}
 	a.toastMu.Unlock()
 	if a.State.Host != nil {
 		a.State.Host.Update(func() {})
@@ -3492,12 +3430,12 @@ func (a *AppUI) pushToastError(msg string) {
 		return
 	}
 	a.toastMu.Lock()
-	a.pendingToasts = append(a.pendingToasts, myui.Toast{
-		ID:      msg,
+	a.pendingToasts = []myui.Toast{{
+		ID:      hudToastSlotID,
 		Title:   msg,
 		Type:    "error",
-		Timeout: 9 * time.Second,
-	})
+		Timeout: hudToastErrorTimeout,
+	}}
 	a.toastMu.Unlock()
 	if a.State.Host != nil {
 		a.State.Host.Update(func() {})
@@ -3512,11 +3450,12 @@ func (a *AppUI) toastError(c *myui.Context, msg string) {
 		a.pushToastError(msg)
 		return
 	}
+	a.copiedToastID = ""
 	c.AddToast(myui.Toast{
-		ID:      msg,
+		ID:      hudToastSlotID,
 		Title:   msg,
 		Type:    "error",
-		Timeout: 9 * time.Second,
+		Timeout: hudToastErrorTimeout,
 	})
 }
 
@@ -3599,11 +3538,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	pageIdx := assetPageIndex(asset)
 	fromEncryptedArchive := archive.IsVirtualPath(curPath) && a.State.Playlist.IsArchiveEncrypted()
 
-	if c != nil {
-		c.Toast(tr.ToastCopyingImg)
-	} else {
-		a.pushToast(tr.ToastCopyingImg)
-	}
+	_ = c
 	go func() {
 		var src image.Image
 		var err error
@@ -3681,11 +3616,6 @@ func (a *AppUI) clearAllGraderDisplayICCLUTs() {
 	}
 	if a.compareGrader != nil {
 		a.compareGrader.ClearDisplayICCLUT()
-	}
-	for _, g := range a.compareUI.quadGraders {
-		if g != nil {
-			g.ClearDisplayICCLUT()
-		}
 	}
 	clear(a.displayLUTKeys)
 }

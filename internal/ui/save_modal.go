@@ -718,7 +718,7 @@ func (a *AppUI) discardAndFinish(c *myui.Context) {
 	a.discardCurrentEdits()
 	a.State.ExitQuickEdit()
 	if c != nil {
-		c.Toast(a.tr().ToastDiscardedEdits)
+		a.notify(c, a.tr().ToastDiscardedEdits)
 	} else {
 		a.pushToast(a.tr().ToastDiscardedEdits)
 	}

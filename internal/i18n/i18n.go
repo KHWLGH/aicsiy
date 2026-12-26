@@ -844,7 +844,15 @@ type Strings struct {
 	FilterRAW                string
 	FilterAnimated           string
 	FilterStatic             string
-	GalleryFilterHint        string
+	GalleryFilterBtn      string
+	GallerySortBtn        string
+	GalleryTypeHeading    string
+	GalleryDensityHeading string
+	GalleryDensityCompact string
+	GalleryDensityStandard string
+	GalleryDensityLarge   string
+	GalleryOrderHeading   string
+	GalleryFilterHint     string
 	GallerySelectMode        string
 	GallerySelectAll         string
 	GalleryClearSelection    string
@@ -874,26 +882,6 @@ type Strings struct {
 	ToastBatchConvertedFmt   string
 	ToastBatchConvertFailFmt string
 	ToastBatchTrashedFmt     string
-
-	// Wave 2: Quick Triage Archiving & Undo
-	TriageTitle          string
-	TriageHint           string
-	TriageMoveMode       string
-	TriageCopyMode       string
-	TriageEmptySlot      string
-	TriageAssignFolder   string
-	TriageClearSlot      string
-	TriagePickFolder     string
-	TriageUndoBtn        string
-	TriageSettingsTitle  string
-	TriageSettingsSub    string
-	MenuQuickTriage      string
-	CmdQuickTriage       string
-	ScQuickTriage        string
-	ToastTriageMovedFmt  string
-	ToastTriageCopiedFmt string
-	ToastTriageUndoneFmt string
-	ToastTriageFailed    string
 
 	// Wave 2: Custom Presets, .cube 3D LUT & 8-Color HSL
 	PresetCustomHeading   string
@@ -952,20 +940,24 @@ type Strings struct {
 	ClipHighlightOnly     string
 
 	// Wave 2: Pixel Inspector Loupe & Ruler
-	PixelInspectorTitle    string
-	PixelInspectorTip      string
-	MenuPixelInspector     string
-	CmdPixelInspector      string
-	ScPixelInspector       string
-	PixelCoordsFmt         string
-	PixelRGBFmt            string
-	PixelHexFmt            string
-	PixelHSLFmt            string
-	PixelRulerHint         string
-	PixelRulerDistFmt      string
-	PixelCopyHexTip        string
-	ToastPixelInspectorOn  string
-	ToastPixelInspectorOff string
+	PixelInspectorTitle string
+	PixelInspectorTip   string
+	MenuPixelInspector  string
+	CmdPixelInspector   string
+	ScPixelInspector    string
+	PixelToolEyedropper string
+	PixelToolRuler      string
+	EyedropperHint      string
+	RulerHint           string
+	RulerClearBtn       string
+	RulerCopyTip        string
+	PixelCoordsFmt      string
+	PixelRGBFmt         string
+	PixelHexFmt         string
+	PixelHSLFmt         string
+	PixelRulerHint      string
+	PixelRulerDistFmt   string
+	PixelCopyHexTip     string
 
 	// Wave 2: GPS Map Jump, Privacy Strip & Histogram Hover / Parade
 	SpecGPSAlt               string
@@ -1077,39 +1069,10 @@ type Strings struct {
 	ArchiveEncEUCKR             string
 	ArchiveEncCP437             string
 
-	// Wave 3A: Session Culling (Pick/Reject/Stars), Filter Capsules & Syntax
-	FilterPicked           string
-	FilterRated            string
-	CullingSubmenu         string
-	CullPick               string
-	CullReject             string
-	CullClear              string
-	CullRateClear          string
-	CullRateStarsFmt       string
-	GalleryTriagePicksBtn  string
-	GallerySelectPicksBtn  string
-	ToastCullPicked        string
-	ToastCullRejected      string
-	ToastCullCleared       string
-	ToastCullRatedFmt      string
-	ToastCullRatingCleared string
-	ScCullPick             string
-	ScCullReject           string
-	ScCullClear            string
-	ScCullRateFmt          string
-	CmdCullPick            string
-	CmdCullReject          string
-	CmdCullClear           string
-
-	// Wave 3A: Quad 2x2 Compare Mode
-	CompareQuadTip          string
-	CompareSwitchToQuad     string
-	GalleryBatchCompareQuad string
-	CompareReplaceSlotFmt   string
-	CompareRemoveSlotFmt    string
-	CompareInspectSlot      string
-	ToastCompareQuadEntered string
-	ToastCompareSlotRemoved string
+	// Dual Compare slot management
+	CompareReplaceSlotFmt string
+	CompareRemoveSlotFmt  string
+	CompareInspectSlot    string
 
 	// Wave 3A: Basic EXIF Editor Modal
 	ExifEditBtn            string
@@ -1737,7 +1700,7 @@ var zhStrings = Strings{
 	ToastAtLastImage:         "已是最后一张图片",
 	BtnOpenDefaultApps:       "系统默认应用",
 	GalleryTitle:             "图库网格",
-	GallerySearchHint:        "筛选当前文件夹图片...",
+	GallerySearchHint:        "搜索文件名...",
 	GalleryCountFmt:          "%d 张图片",
 	GalleryPageFmt:           "第 %d/%d 页",
 	SlideshowBadgeFmt:        "幻灯片 · %ds",
@@ -1791,7 +1754,7 @@ var zhStrings = Strings{
 	ToastPermDeletedFmt:      "已永久删除 %s",
 	ToastPermDelFail:         "永久删除失败：",
 	MenuPermDelete:           "永久删除...",
-	TextMultilineHint:        "Enter 确认 · Shift+Enter 换行",
+	TextMultilineHint:        "按 Enter 确认，Shift+Enter 换行",
 	AboutCheckUpdateBtn:      "检查更新",
 	AboutCheckingUpdate:      "正在检查 GitHub 最新版本...",
 	AboutUpToDateFmt:         "当前已是最新版本 (%s)",
@@ -1858,7 +1821,7 @@ var zhStrings = Strings{
 	WallpaperModeFit:         "适应",
 	WallpaperModeCenter:      "居中",
 	WallpaperModeStretch:     "拉伸",
-	WallpaperHint:            "拖动画面调整构图 · 滚轮或 +/- 缩放 · 双击重置",
+	WallpaperHint:            "拖动画面调整构图，滚轮缩放，双击重置",
 	WallpaperBgLabel:         "背景色",
 	WallpaperBgAutoTip:       "从图片边缘自动取色",
 	WallpaperTaskbarTip:      "显示 / 隐藏任务栏遮挡预览",
@@ -1899,7 +1862,15 @@ var zhStrings = Strings{
 	FilterRAW:                "RAW",
 	FilterAnimated:           "动图",
 	FilterStatic:             "静图",
-	GalleryFilterHint:        "搜索文件名或输入 ext:cr3 / type:raw…",
+	GalleryFilterBtn:       "筛选",
+	GallerySortBtn:         "排序",
+	GalleryTypeHeading:     "类型",
+	GalleryDensityHeading:  "缩略图大小",
+	GalleryDensityCompact:  "小",
+	GalleryDensityStandard: "中",
+	GalleryDensityLarge:    "大",
+	GalleryOrderHeading:    "顺序",
+	GalleryFilterHint:      "搜索文件名...",
 	GallerySelectMode:        "多选",
 	GallerySelectAll:         "全选",
 	GalleryClearSelection:    "取消选择",
@@ -1929,26 +1900,6 @@ var zhStrings = Strings{
 	ToastBatchConvertedFmt:   "已批量导出 %d 张图片",
 	ToastBatchConvertFailFmt: "批量转码失败：%s",
 	ToastBatchTrashedFmt:     "已将 %d 个文件移至回收站",
-
-	// Wave 2: Quick Triage Archiving & Undo
-	TriageTitle:          "快捷分类归档",
-	TriageHint:           "按数字键 1–9 快速归档到对应目录 · Ctrl+Z 撤回上次移动",
-	TriageMoveMode:       "移动",
-	TriageCopyMode:       "复制",
-	TriageEmptySlot:      "点击绑定归档目录",
-	TriageAssignFolder:   "设置目录…",
-	TriageClearSlot:      "清空槽位",
-	TriagePickFolder:     "选择归档目标目录",
-	TriageUndoBtn:        "撤回上次归档 (Ctrl+Z)",
-	TriageSettingsTitle:  "快捷归档目录",
-	TriageSettingsSub:    "最多配置 9 个常用分类目录，看图或图库中按 M 键一键分拣",
-	MenuQuickTriage:      "快捷分类归档…",
-	CmdQuickTriage:       "打开快捷分类归档 (1–9)",
-	ScQuickTriage:        "快捷分类归档弹窗",
-	ToastTriageMovedFmt:  "已移动 %d 项到「%s」（Ctrl+Z 可撤回）",
-	ToastTriageCopiedFmt: "已复制 %d 项到「%s」",
-	ToastTriageUndoneFmt: "已撤回上次归档（还原 %d 项）",
-	ToastTriageFailed:    "归档操作失败：",
 
 	// Wave 2: Custom Presets, .cube 3D LUT & 8-Color HSL
 	PresetCustomHeading:   "自定义预设",
@@ -2007,20 +1958,24 @@ var zhStrings = Strings{
 	ClipHighlightOnly:     "高光溢出",
 
 	// Wave 2: Pixel Inspector Loupe & Ruler
-	PixelInspectorTitle:    "像素取色与标尺",
-	PixelInspectorTip:      "开启像素取色放大镜与测距标尺 (Shift+I)",
-	MenuPixelInspector:     "像素取色放大镜 / 标尺",
-	CmdPixelInspector:      "切换像素取色放大镜与标尺",
-	ScPixelInspector:       "像素取色放大镜 / 标尺",
-	PixelCoordsFmt:         "X %d · Y %d",
-	PixelRGBFmt:            "RGB %d, %d, %d",
-	PixelHexFmt:            "HEX %s",
-	PixelHSLFmt:            "HSL %d° %d%% %d%%",
-	PixelRulerHint:         "左键点击复制色值 · 拖拽两点测量像素距离与角度",
-	PixelRulerDistFmt:      "距离 %.1f px · Δ(%d, %d) · %.1f°",
-	PixelCopyHexTip:        "点击复制当前像素色值",
-	ToastPixelInspectorOn:  "已开启像素取色放大镜（左键复制色值，拖拽测距）",
-	ToastPixelInspectorOff: "已关闭像素取色放大镜",
+	PixelInspectorTitle: "取色与标尺",
+	PixelInspectorTip:   "开启取色放大镜与像素标尺 (Shift+I)",
+	MenuPixelInspector:  "取色 / 标尺",
+	CmdPixelInspector:   "切换取色放大镜与像素标尺",
+	ScPixelInspector:    "取色放大镜 / 像素标尺",
+	PixelToolEyedropper: "取色",
+	PixelToolRuler:      "标尺",
+	EyedropperHint:      "点击复制色值，方向键可逐像素微调",
+	RulerHint:           "拖拽画面即可测量距离，按住 Shift 吸附角度",
+	RulerClearBtn:       "清除",
+	RulerCopyTip:        "点击复制尺寸",
+	PixelCoordsFmt:      "X %d · Y %d",
+	PixelRGBFmt:         "RGB %d, %d, %d",
+	PixelHexFmt:         "HEX %s",
+	PixelHSLFmt:         "HSL %d° %d%% %d%%",
+	PixelRulerHint:      "点击复制色值，方向键可逐像素微调",
+	PixelRulerDistFmt:   "距离 %.1f px · Δ(%d, %d) · %.1f°",
+	PixelCopyHexTip:     "点击复制当前像素色值",
 
 	// Wave 2: GPS Map Jump, Privacy Strip & Histogram Hover / Parade
 	SpecGPSAlt:               "拍摄海拔",
@@ -2132,39 +2087,10 @@ var zhStrings = Strings{
 	ArchiveEncEUCKR:             "韩文 (EUC-KR)",
 	ArchiveEncCP437:             "西文 DOS (CP437)",
 
-	// Wave 3A: Session Culling (Pick/Reject/Stars), Filter Capsules & Syntax
-	FilterPicked:           "已选精选",
-	FilterRated:            "已打星",
-	CullingSubmenu:         "挑片标记",
-	CullPick:               "标为精选 (Pick)",
-	CullReject:             "标为淘汰 (Reject)",
-	CullClear:              "清除标记",
-	CullRateClear:          "清除星级 (0)",
-	CullRateStarsFmt:       "%d 星",
-	GalleryTriagePicksBtn:  "精选归档",
-	GallerySelectPicksBtn:  "选中精选",
-	ToastCullPicked:        "已标为精选 (Pick)",
-	ToastCullRejected:      "已标为淘汰 (Reject)",
-	ToastCullCleared:       "已清除挑片标记",
-	ToastCullRatedFmt:      "已评为 %d 星",
-	ToastCullRatingCleared: "已清除星级评分",
-	ScCullPick:             "挑片：标为精选",
-	ScCullReject:           "挑片：标为淘汰",
-	ScCullClear:            "挑片：清除标记",
-	ScCullRateFmt:          "挑片：评为 %d 星",
-	CmdCullPick:            "挑片：标为精选 (Pick)",
-	CmdCullReject:          "挑片：标为淘汰 (Reject)",
-	CmdCullClear:           "挑片：清除当前标记",
-
-	// Wave 3A: Quad 2x2 Compare Mode
-	CompareQuadTip:          "四图 2×2 网格对比",
-	CompareSwitchToQuad:     "切换为四图 2×2 对比",
-	GalleryBatchCompareQuad: "四图对比",
-	CompareReplaceSlotFmt:   "替换 %s 图...",
-	CompareRemoveSlotFmt:    "移除 %s 图",
-	CompareInspectSlot:      "在检查器中查看",
-	ToastCompareQuadEntered: "已进入四图 2×2 选片对比（Q 切焦点，Esc 退出）",
-	ToastCompareSlotRemoved: "已移除槽位 %s",
+	// Dual Compare slot management
+	CompareReplaceSlotFmt: "替换 %s 图...",
+	CompareRemoveSlotFmt:  "移除 %s 图",
+	CompareInspectSlot:    "在检查器中查看",
 
 	// Wave 3A: Basic EXIF Editor Modal
 	ExifEditBtn:            "编辑",
@@ -2792,7 +2718,7 @@ var enStrings = Strings{
 	ToastAtLastImage:         "Already at last image",
 	BtnOpenDefaultApps:       "Default Apps",
 	GalleryTitle:             "Gallery Grid",
-	GallerySearchHint:        "Filter images in folder...",
+	GallerySearchHint:        "Search files...",
 	GalleryCountFmt:          "%d images",
 	GalleryPageFmt:           "Page %d/%d",
 	SlideshowBadgeFmt:        "Slideshow · %ds",
@@ -2846,7 +2772,7 @@ var enStrings = Strings{
 	ToastPermDeletedFmt:      "Permanently deleted %s",
 	ToastPermDelFail:         "Permanent delete failed: ",
 	MenuPermDelete:           "Delete Permanently...",
-	TextMultilineHint:        "Enter to commit · Shift+Enter for newline",
+	TextMultilineHint:        "Press Enter to confirm, Shift+Enter for a new line",
 	AboutCheckUpdateBtn:      "Check for Updates",
 	AboutCheckingUpdate:      "Checking GitHub Releases...",
 	AboutUpToDateFmt:         "You're up to date (%s)",
@@ -2913,7 +2839,7 @@ var enStrings = Strings{
 	WallpaperModeFit:         "Fit",
 	WallpaperModeCenter:      "Center",
 	WallpaperModeStretch:     "Stretch",
-	WallpaperHint:            "Drag to frame · Scroll or +/- to zoom · Double-click to reset",
+	WallpaperHint:            "Drag to frame, scroll to zoom, double-click to reset",
 	WallpaperBgLabel:         "Backdrop",
 	WallpaperBgAutoTip:       "Auto-sample image edge color",
 	WallpaperTaskbarTip:      "Show / hide taskbar safe-area preview",
@@ -2954,7 +2880,15 @@ var enStrings = Strings{
 	FilterRAW:                "RAW",
 	FilterAnimated:           "Animated",
 	FilterStatic:             "Static",
-	GalleryFilterHint:        "Filter name or ext:cr3 / type:raw…",
+	GalleryFilterBtn:       "Filter",
+	GallerySortBtn:         "Sort",
+	GalleryTypeHeading:     "Type",
+	GalleryDensityHeading:  "Thumbnail Size",
+	GalleryDensityCompact:  "Small",
+	GalleryDensityStandard: "Medium",
+	GalleryDensityLarge:    "Large",
+	GalleryOrderHeading:    "Order",
+	GalleryFilterHint:      "Search files...",
 	GallerySelectMode:        "Select",
 	GallerySelectAll:         "Select All",
 	GalleryClearSelection:    "Clear",
@@ -2985,26 +2919,6 @@ var enStrings = Strings{
 	ToastBatchConvertFailFmt: "Batch conversion failed: %s",
 	ToastBatchTrashedFmt:     "Moved %d files to Recycle Bin",
 
-	// Wave 2: Quick Triage Archiving & Undo
-	TriageTitle:          "Quick Triage",
-	TriageHint:           "Press 1–9 to file into a folder · Ctrl+Z undoes last move",
-	TriageMoveMode:       "Move",
-	TriageCopyMode:       "Copy",
-	TriageEmptySlot:      "Click to assign folder",
-	TriageAssignFolder:   "Assign Folder…",
-	TriageClearSlot:      "Clear Slot",
-	TriagePickFolder:     "Choose Triage Folder",
-	TriageUndoBtn:        "Undo Last Triage (Ctrl+Z)",
-	TriageSettingsTitle:  "Quick Triage Folders",
-	TriageSettingsSub:    "Configure up to 9 destination folders and press M to sort photos fast",
-	MenuQuickTriage:      "Quick Triage…",
-	CmdQuickTriage:       "Open Quick Triage (1–9)",
-	ScQuickTriage:        "Quick Triage Popover",
-	ToastTriageMovedFmt:  "Moved %d item(s) to \"%s\" (Ctrl+Z to undo)",
-	ToastTriageCopiedFmt: "Copied %d item(s) to \"%s\"",
-	ToastTriageUndoneFmt: "Undid last triage (restored %d item(s))",
-	ToastTriageFailed:    "Triage failed: ",
-
 	// Wave 2: Custom Presets, .cube 3D LUT & 8-Color HSL
 	PresetCustomHeading:   "Custom Presets",
 	PresetSaveBtn:         "Save Preset",
@@ -3034,7 +2948,7 @@ var enStrings = Strings{
 	Grain:                 "Film Grain",
 	SpotHealBtn:           "Heal",
 	SpotHealTip:           "Spot Heal Brush (click blemishes or sensor dust to blend)",
-	SpotHealHint:          "Click a spot to heal with surrounding texture · Right-click or Esc to exit",
+	SpotHealHint:          "Click a spot to heal with surrounding texture, right-click or press Esc to exit",
 	SpotHealSize:          "Brush Radius",
 	SpotHealClear:         "Clear Heals",
 	ToastSpotHealApplied:  "Applied spot heal",
@@ -3062,20 +2976,24 @@ var enStrings = Strings{
 	ClipHighlightOnly:     "Highlight Clip",
 
 	// Wave 2: Pixel Inspector Loupe & Ruler
-	PixelInspectorTitle:    "Pixel Loupe & Ruler",
-	PixelInspectorTip:      "Toggle Pixel Eyedropper Loupe & Distance Ruler (Shift+I)",
-	MenuPixelInspector:     "Pixel Loupe / Ruler",
-	CmdPixelInspector:      "Toggle Pixel Loupe & Ruler",
-	ScPixelInspector:       "Pixel Loupe & Ruler",
-	PixelCoordsFmt:         "X %d · Y %d",
-	PixelRGBFmt:            "RGB %d, %d, %d",
-	PixelHexFmt:            "HEX %s",
-	PixelHSLFmt:            "HSL %d° %d%% %d%%",
-	PixelRulerHint:         "Click to copy hex color · Drag to measure pixel distance & angle",
-	PixelRulerDistFmt:      "Dist %.1f px · Δ(%d, %d) · %.1f°",
-	PixelCopyHexTip:        "Click to copy pixel hex color",
-	ToastPixelInspectorOn:  "Pixel Loupe ON (click to copy hex, drag to measure)",
-	ToastPixelInspectorOff: "Pixel Loupe OFF",
+	PixelInspectorTitle: "Eyedropper & Ruler",
+	PixelInspectorTip:   "Toggle Eyedropper Loupe & Pixel Ruler (Shift+I)",
+	MenuPixelInspector:  "Eyedropper / Ruler",
+	CmdPixelInspector:   "Toggle Eyedropper & Pixel Ruler",
+	ScPixelInspector:    "Eyedropper / Pixel Ruler",
+	PixelToolEyedropper: "Eyedropper",
+	PixelToolRuler:      "Ruler",
+	EyedropperHint:      "Click to copy color, use arrow keys to nudge",
+	RulerHint:           "Drag to measure distance, hold Shift to snap",
+	RulerClearBtn:       "Clear",
+	RulerCopyTip:        "Click to copy measurement",
+	PixelCoordsFmt:      "X %d · Y %d",
+	PixelRGBFmt:         "RGB %d, %d, %d",
+	PixelHexFmt:         "HEX %s",
+	PixelHSLFmt:         "HSL %d° %d%% %d%%",
+	PixelRulerHint:      "Click to copy color, use arrow keys to nudge",
+	PixelRulerDistFmt:   "Dist %.1f px · Δ(%d, %d) · %.1f°",
+	PixelCopyHexTip:     "Click to copy pixel color",
 
 	// Wave 2: GPS Map Jump, Privacy Strip & Histogram Hover / Parade
 	SpecGPSAlt:               "Altitude",
@@ -3187,39 +3105,10 @@ var enStrings = Strings{
 	ArchiveEncEUCKR:             "Korean (EUC-KR)",
 	ArchiveEncCP437:             "Western DOS (CP437)",
 
-	// Wave 3A: Session Culling (Pick/Reject/Stars), Filter Capsules & Syntax
-	FilterPicked:           "Picked",
-	FilterRated:            "Rated",
-	CullingSubmenu:         "Culling Mark",
-	CullPick:               "Flag as Pick",
-	CullReject:             "Flag as Reject",
-	CullClear:              "Clear Mark",
-	CullRateClear:          "Clear Rating (0)",
-	CullRateStarsFmt:       "%d Stars",
-	GalleryTriagePicksBtn:  "Triage Picks",
-	GallerySelectPicksBtn:  "Select Picks",
-	ToastCullPicked:        "Flagged as Pick",
-	ToastCullRejected:      "Flagged as Reject",
-	ToastCullCleared:       "Cleared culling mark",
-	ToastCullRatedFmt:      "Rated %d stars",
-	ToastCullRatingCleared: "Cleared star rating",
-	ScCullPick:             "Culling: Flag as Pick",
-	ScCullReject:           "Culling: Flag as Reject",
-	ScCullClear:            "Culling: Clear Mark",
-	ScCullRateFmt:          "Culling: Rate %d Stars",
-	CmdCullPick:            "Culling: Flag Current Image as Pick",
-	CmdCullReject:          "Culling: Flag Current Image as Reject",
-	CmdCullClear:           "Culling: Clear Current Mark",
-
-	// Wave 3A: Quad 2x2 Compare Mode
-	CompareQuadTip:          "2×2 Quad Compare",
-	CompareSwitchToQuad:     "Switch to 2×2 Quad",
-	GalleryBatchCompareQuad: "Quad Compare",
-	CompareReplaceSlotFmt:   "Replace Image %s...",
-	CompareRemoveSlotFmt:    "Remove Image %s",
-	CompareInspectSlot:      "View in Inspector",
-	ToastCompareQuadEntered: "Entered 2×2 Quad Compare (Q to switch focus, Esc to exit)",
-	ToastCompareSlotRemoved: "Removed slot %s",
+	// Dual Compare slot management
+	CompareReplaceSlotFmt: "Replace Image %s...",
+	CompareRemoveSlotFmt:  "Remove Image %s",
+	CompareInspectSlot:    "View in Inspector",
 
 	// Wave 3A: Basic EXIF Editor Modal
 	ExifEditBtn:            "Edit",

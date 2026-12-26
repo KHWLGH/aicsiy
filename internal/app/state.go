@@ -185,13 +185,11 @@ type State struct {
 	SettingsPath       string
 	OSLangTags         []string
 
-	// Daily-driver browsing modes: Slideshow, Reading Layout, Animation Speed, Triage Undo, Session Culling & Live Directory Watcher
+	// Daily-driver browsing modes: Slideshow, Reading Layout, Animation Speed & Live Directory Watcher
 	SlideshowActive       bool
 	SlideshowPaused       bool
 	ReadingLayout         ReadingLayout
 	AnimSpeed             float64
-	TriageUndo            *platform.TriageUndoStack
-	CullingMarks          *CullingMarks
 	Watcher               *DirWatcher
 	OnFileReloaded        func(path string)
 	OnFileRenamed         func(oldPath, newPath string)
@@ -237,8 +235,6 @@ type State struct {
 	showFilmstripMirror atomic.Bool
 	activePathKey       atomic.Pointer[string]
 	compareOtherPathKey atomic.Pointer[string]
-	compareSlotCPathKey atomic.Pointer[string]
-	compareSlotDPathKey atomic.Pointer[string]
 	fitMaxSide          atomic.Int32
 	fullNeighbor        atomic.Bool
 	hydrateMu           sync.Mutex
@@ -256,20 +252,9 @@ func (s *State) syncNotifyMirrors() {
 	if s.Compare.Active {
 		k1 := platform.PathKey(s.CompareFocusedPath())
 		k2 := platform.PathKey(s.CompareOtherPath())
-		k3 := ""
-		k4 := ""
 		full := s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode
-		if s.Compare.Layout == CompareQuad {
-			k1 = platform.PathKey(s.Compare.SlotA.Path)
-			k2 = platform.PathKey(s.Compare.SlotB.Path)
-			k3 = platform.PathKey(s.Compare.SlotC.Path)
-			k4 = platform.PathKey(s.Compare.SlotD.Path)
-			full = full || !s.Compare.SlotC.Viewport.FitMode || !s.Compare.SlotD.Viewport.FitMode
-		}
 		s.activePathKey.Store(&k1)
 		s.compareOtherPathKey.Store(&k2)
-		s.compareSlotCPathKey.Store(&k3)
-		s.compareSlotDPathKey.Store(&k4)
 		s.fullNeighbor.Store(full)
 		return
 	}
@@ -277,8 +262,6 @@ func (s *State) syncNotifyMirrors() {
 	empty := ""
 	s.activePathKey.Store(&k)
 	s.compareOtherPathKey.Store(&empty)
-	s.compareSlotCPathKey.Store(&empty)
-	s.compareSlotDPathKey.Store(&empty)
 	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
 }
 
@@ -298,9 +281,6 @@ func (s *State) SyncFitProxyHint(stageW, stageH float32, dpi float64) {
 	}
 	if s.Compare.Active {
 		full := s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode
-		if s.Compare.Layout == CompareQuad {
-			full = full || !s.Compare.SlotC.Viewport.FitMode || !s.Compare.SlotD.Viewport.FitMode
-		}
 		s.fullNeighbor.Store(full)
 		return
 	}
@@ -327,12 +307,6 @@ func (s *State) shouldNotifyAssetReady(path string) bool {
 		if o := s.compareOtherPathKey.Load(); o != nil && *o != "" && *o == pk {
 			return true
 		}
-		if c := s.compareSlotCPathKey.Load(); c != nil && *c != "" && *c == pk {
-			return true
-		}
-		if d := s.compareSlotDPathKey.Load(); d != nil && *d != "" && *d == pk {
-			return true
-		}
 		return false
 	}
 	return true
@@ -345,34 +319,23 @@ func (s *State) bindPlaylistHooks() {
 	s.Playlist.DimsLookup = func(path string) (int, int, bool) {
 		return s.lookupPathDims(path)
 	}
-	s.Playlist.CullingLookup = func(path string) CullingMark {
-		return s.CullingMark(path)
-	}
-	s.Playlist.CullingGen = func() uint64 {
-		if s.CullingMarks == nil {
-			return 0
-		}
-		return s.CullingMarks.Gen()
-	}
 }
 
 // NewState initializes a new State with a directional momentum prefetch pool (2 ahead, 1 behind).
 func NewState(host WindowHost) *State {
 	defCfg := DefaultSettings()
 	s := &State{
-		Host:         host,
-		Playlist:     NewPlaylist(),
-		Viewport:     NewViewport(),
-		Mode:         ModeInspect,
-		EditTab:      EditTabAdjust,
-		CropActive:   false,
-		ThemeMode:    defCfg.ThemeMode,
-		SystemDark:   true,
-		Settings:     defCfg,
-		AnimSpeed:    1.0,
-		TriageUndo:   platform.NewTriageUndoStack(32),
-		CullingMarks: NewCullingMarks(),
-		navDir:       1,
+		Host:       host,
+		Playlist:   NewPlaylist(),
+		Viewport:   NewViewport(),
+		Mode:       ModeInspect,
+		EditTab:    EditTabAdjust,
+		CropActive: false,
+		ThemeMode:  defCfg.ThemeMode,
+		SystemDark: true,
+		Settings:   defCfg,
+		AnimSpeed:  1.0,
+		navDir:     1,
 	}
 	s.bindPlaylistHooks()
 	s.showFilmstripMirror.Store(defCfg.ShowFilmstrip)
@@ -436,10 +399,6 @@ func (s *State) ApplySettings() {
 	s.Compare.SlotA.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Compare.SlotB.Viewport.Pixelated = s.Settings.Pixelated
 	s.Compare.SlotB.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
-	s.Compare.SlotC.Viewport.Pixelated = s.Settings.Pixelated
-	s.Compare.SlotC.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
-	s.Compare.SlotD.Viewport.Pixelated = s.Settings.Pixelated
-	s.Compare.SlotD.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
 	archive.SetCustomCLI(s.Settings.ArchiveCLIPath)
 	archive.SetEncodingOverride(s.Settings.ArchiveEncoding)
@@ -971,13 +930,6 @@ func (s *State) reconcileCompareSlotsAfterPlaylistChange() {
 		s.Compare.SlotB.Path = alt
 		s.Compare.SlotB.Viewport = newCompareViewport(s.Viewport)
 	}
-	for _, sl := range []CompareSlot{CompareSlotC, CompareSlotD} {
-		ref := s.CompareSlotRef(sl)
-		if ref.Path != "" && s.Playlist.IndexOf(ref.Path) < 0 {
-			ref.Path = ""
-			ref.Viewport = newCompareViewport(s.Viewport)
-		}
-	}
 }
 
 func (s *State) finishRefresh(changed, activeRemoved bool) bool {
@@ -1198,9 +1150,6 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		}
 	}
 	s.pageDimsMu.Unlock()
-	if s.CullingMarks != nil {
-		s.CullingMarks.Rename(cur, dst)
-	}
 	if s.OnFileRenamed != nil {
 		s.OnFileRenamed(cur, dst)
 	}
@@ -2177,13 +2126,7 @@ func (s *State) syncPrefetch() {
 			paths = append(paths, p)
 		}
 		addUnique(focusedPath)
-		if s.Compare.Layout == CompareQuad {
-			for _, sl := range []CompareSlot{CompareSlotA, CompareSlotB, CompareSlotC, CompareSlotD} {
-				addUnique(s.CompareSlotRef(sl).Path)
-			}
-		} else {
-			addUnique(otherPath)
-		}
+		addUnique(otherPath)
 		anchorIdx := s.Playlist.IndexOf(focusedPath)
 		if anchorIdx < 0 {
 			anchorIdx = s.Playlist.Index()
@@ -2394,9 +2337,6 @@ func (s *State) CloseImage() {
 	s.SlideshowPaused = false
 	s.Playlist = NewPlaylist()
 	s.bindPlaylistHooks()
-	if s.CullingMarks != nil {
-		s.CullingMarks.ClearAll()
-	}
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	s.syncNotifyMirrors()
 	s.syncWatcher()
@@ -2407,10 +2347,6 @@ func (s *State) CloseImage() {
 	s.Compare.SlotA.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Compare.SlotB.Viewport.Pixelated = s.Settings.Pixelated
 	s.Compare.SlotB.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
-	s.Compare.SlotC.Viewport.Pixelated = s.Settings.Pixelated
-	s.Compare.SlotC.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
-	s.Compare.SlotD.Viewport.Pixelated = s.Settings.Pixelated
-	s.Compare.SlotD.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Cache.Clear()
 	if s.Host != nil {
 		s.Host.SetTitle("aicsiy — All I Can See Is You")
@@ -2463,9 +2399,6 @@ func (s *State) ToggleLang() {
 func (s *State) RemovePathFromPlaylist(path string) {
 	if s.Watcher != nil {
 		s.Watcher.MarkDirSynced(2 * time.Second)
-	}
-	if s.CullingMarks != nil {
-		s.CullingMarks.Clear(path)
 	}
 	s.pageDimsMu.Lock()
 	if s.pageDims != nil {

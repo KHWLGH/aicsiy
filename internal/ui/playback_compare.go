@@ -300,7 +300,7 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 	if !st.HasImage() || st.Playlist.Len() <= 1 || st.Mode != app.ModeInspect ||
 		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
 		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.ctxMenuOpen ||
-		a.triageModalOpen() || a.batchModalOpen() ||
+		a.batchModalOpen() ||
 		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		// Refresh timer anchor while obscured by a modal/menu so dismissing the overlay
 		// never immediately jumps to the next image on the very first frame.
@@ -323,7 +323,6 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 		if !a.advanceSlideshow() {
 			st.SlideshowPaused = true
 			a.slideshowLastTick = now
-			c.Toast(a.tr().ToastSlideshowFinished)
 			return
 		}
 		a.slideshowLastTick = now
@@ -786,7 +785,7 @@ func (a *AppUI) cycleAnimSpeed(c *myui.Context) float64 {
 	}
 	msg := fmt.Sprintf(a.tr().ToastAnimSpeedFmt, speed)
 	if c != nil {
-		c.Toast(msg)
+		a.notify(c, msg)
 	} else {
 		a.pushToast(msg)
 	}

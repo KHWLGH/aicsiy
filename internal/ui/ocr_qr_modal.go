@@ -111,9 +111,7 @@ func (a *AppUI) startOCR(c *myui.Context) {
 	}
 
 	if c != nil {
-		c.Toast(tr.OCRRunning)
-	} else {
-		a.pushToast(tr.OCRRunning)
+		_ = c
 	}
 
 	go func() {
@@ -357,13 +355,13 @@ func (a *AppUI) buildOCRQRModal(c *myui.Context) {
 							if studioDialogBtn(c, "ocr-qr-open-url", tr.QROpenURLBtn, "", dialogBtnSecondary).Clicked() {
 								if err := openExternalURL(text); err != nil {
 									c.WriteClipboard(text)
-									c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, text))
+									a.notify(c, fmt.Sprintf(tr.ToastCopiedFmt, text))
 								}
 							}
 						}
 						if studioDialogBtn(c, "ocr-qr-copy", copyLbl, "", dialogBtnPrimary).Clicked() {
 							c.WriteClipboard(text)
-							c.Toast(copiedToast)
+							a.notify(c, copiedToast)
 						}
 					})
 			})

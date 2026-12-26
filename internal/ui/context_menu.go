@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"path/filepath"
 	"time"
 
@@ -74,11 +73,6 @@ func (a *AppUI) buildStageContextMenu(
 			a.buildBackdropSubmenu(c, menu, tr.MenuBackdrop)
 			if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, a.scLabel(app.ShortcutPin), st.Pinned).Clicked() {
 				st.TogglePin()
-				if st.Pinned {
-					c.Toast(tr.ToastPinned)
-				} else {
-					c.Toast(tr.ToastUnpinned)
-				}
 			}
 
 			ctxMenuSep(c)
@@ -91,7 +85,6 @@ func (a *AppUI) buildStageContextMenu(
 			}
 			if ctxMenuItem(c, menu.Item(), IconGlobe, tr.MenuSwitchLang, "", false, false).Clicked() {
 				st.ToggleLang()
-				c.Toast(a.tr().ToastLangSwitched)
 			}
 			return
 		}
@@ -99,9 +92,7 @@ func (a *AppUI) buildStageContextMenu(
 		// --- Group 1: Compare, Edit, Transform & View ---
 		if st.Mode == app.ModeInspect {
 			if ctxMenuItem(c, menu.Item(), IconCompare, tr.MenuDualCompare, a.scLabel(app.ShortcutDualCompare), st.Compare.Active, false).Clicked() {
-				if st.ToggleCompare() {
-					c.Toast(tr.ToastCompareEntered)
-				}
+				st.ToggleCompare()
 			}
 		}
 		editLbl := tr.MenuQuickEdit
@@ -122,11 +113,6 @@ func (a *AppUI) buildStageContextMenu(
 		a.buildTransformSubmenu(c, menu)
 		a.buildViewDarkroomSubmenu(c, menu, stageW, stageH, imgW, imgH, insets)
 		a.buildToolsSubmenu(c, menu)
-		if st.Mode == app.ModeInspect && !st.Compare.Active {
-			if curP := a.activeTargetPath(); curP != "" {
-				a.buildCullingSubmenu(c, menu, []string{curP})
-			}
-		}
 
 		ctxMenuSep(c)
 
@@ -171,11 +157,6 @@ func (a *AppUI) buildStageContextMenu(
 			}
 		}
 		if curPath != "" && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
-			if !st.Compare.Active {
-				if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuQuickTriage, a.scLabel(app.ShortcutQuickTriage), false, false).Clicked() {
-					a.openQuickTriage()
-				}
-			}
 			if ctxMenuItem(c, menu.Item(), IconEditPen, tr.MenuRenameFile, a.scLabel(app.ShortcutRenameFile), false, false).Clicked() {
 				a.openRenameModal()
 			}
@@ -278,7 +259,7 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 		}
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyPath, "", false, false).Clicked() && curPath != "" {
 			c.WriteClipboard(archive.ContainerPath(curPath))
-			c.Toast(tr.ToastCopiedPath)
+			a.notify(c, tr.ToastCopiedPath)
 		}
 		if a.isEditingMode() {
 			ctxMenuSep(c)
@@ -411,26 +392,15 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 		}
 		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFitWidth, a.scLabel(app.ShortcutFitWidth), st.Viewport.FitWidthMode, false).Clicked() && imgW > 0 {
 			st.Viewport.FitWidth(stageW, stageH, imgW, imgH, insets)
-			c.Toast(tr.ToastFitWidthOn)
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.LockZoom), tr.MenuLockZoom, a.scLabel(app.ShortcutLockZoom), st.Settings.LockZoom).Clicked() {
 			st.Settings.LockZoom = !st.Settings.LockZoom
 			st.PersistSettings()
-			if st.Settings.LockZoom {
-				c.Toast(tr.ToastLockZoomOn)
-			} else {
-				c.Toast(tr.ToastLockZoomOff)
-			}
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, a.scLabel(app.ShortcutPixelZoom), st.Viewport.Pixelated).Clicked() {
 			st.Viewport.Pixelated = !st.Viewport.Pixelated
 			st.Settings.Pixelated = st.Viewport.Pixelated
 			st.PersistSettings()
-			if st.Viewport.Pixelated {
-				c.Toast(tr.ToastPixelOn)
-			} else {
-				c.Toast(tr.ToastPixelOff)
-			}
 		}
 
 		ctxMenuSep(c)
@@ -454,11 +424,6 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, a.scLabel(app.ShortcutPin), st.Pinned).Clicked() {
 			st.TogglePin()
-			if st.Pinned {
-				c.Toast(tr.ToastPinned)
-			} else {
-				c.Toast(tr.ToastUnpinned)
-			}
 		}
 
 		ctxMenuSep(c)
@@ -531,7 +496,6 @@ func (a *AppUI) buildReadingLayoutSubmenu(c *myui.Context, menu myui.MenuParts) 
 			sel := st.ReadingLayout == opt.layout
 			if ctxMenuCheckItem(c, menu.RadioItem(sel), opt.label, opt.sc, sel).Clicked() {
 				st.SetReadingLayout(opt.layout)
-				c.Toast(opt.toast)
 			}
 		}
 	})
@@ -625,7 +589,6 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		})
 		if item.Clicked() {
 			st.SetThemeMode(opt.mode)
-			c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, opt.label))
 		}
 	}
 
@@ -640,11 +603,6 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		st.Settings.AlphaGridCustomized = true
 		st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
 		st.PersistSettings()
-		if st.Settings.AlphaGridLight {
-			c.Toast(tr.ToastAlphaLightOn)
-		} else {
-			c.Toast(tr.ToastAlphaLightOff)
-		}
 	}
 }
 

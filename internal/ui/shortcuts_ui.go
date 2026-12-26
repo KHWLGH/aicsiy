@@ -162,30 +162,10 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.ScNextFrame
 	case app.ShortcutPixelInspector:
 		return tr.ScPixelInspector
-	case app.ShortcutQuickTriage:
-		return tr.ScQuickTriage
 	case app.ShortcutToggleDualPage:
 		return tr.ScToggleDualPage
 	case app.ShortcutCompareDiff:
 		return tr.ScCompareDiff
-	case app.ShortcutCullPick:
-		return tr.ScCullPick
-	case app.ShortcutCullReject:
-		return tr.ScCullReject
-	case app.ShortcutCullClear:
-		return tr.ScCullClear
-	case app.ShortcutCullRate0:
-		return tr.CullRateClear
-	case app.ShortcutCullRate1:
-		return fmt.Sprintf(tr.ScCullRateFmt, 1)
-	case app.ShortcutCullRate2:
-		return fmt.Sprintf(tr.ScCullRateFmt, 2)
-	case app.ShortcutCullRate3:
-		return fmt.Sprintf(tr.ScCullRateFmt, 3)
-	case app.ShortcutCullRate4:
-		return fmt.Sprintf(tr.ScCullRateFmt, 4)
-	case app.ShortcutCullRate5:
-		return fmt.Sprintf(tr.ScCullRateFmt, 5)
 	case app.ShortcutQuickEdit:
 		return tr.HintQuickEdit
 	case app.ShortcutCropTab:
@@ -331,26 +311,9 @@ func (a *AppUI) isHoldOriginalKeyDown(c *myui.Context) bool {
 	return c.KeyDown(kc.Key) && (c.Modifiers()&modMask) == (kc.Mods&modMask)
 }
 
-// toastShortcut updates a single coalesced toast (ID "shortcut-cfg") so rapid edits never stack multiple banners.
+// toastShortcut routes shortcut config feedback through the unified single-slot notification pill.
 func (a *AppUI) toastShortcut(c *myui.Context, msg string) {
-	t := myui.Toast{ID: "shortcut-cfg", Title: msg}
-	if c != nil {
-		c.AddToast(t)
-		return
-	}
-	a.toastMu.Lock()
-	replaced := false
-	for i := range a.pendingToasts {
-		if a.pendingToasts[i].ID == "shortcut-cfg" {
-			a.pendingToasts[i] = t
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		a.pendingToasts = append(a.pendingToasts, t)
-	}
-	a.toastMu.Unlock()
+	a.notify(c, msg)
 }
 
 func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
@@ -465,17 +428,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutTrashFile,
 		app.ShortcutPermDelete,
 		app.ShortcutPixelInspector,
-		app.ShortcutQuickTriage,
 		app.ShortcutToggleDualPage,
-		app.ShortcutCullPick,
-		app.ShortcutCullReject,
-		app.ShortcutCullClear,
-		app.ShortcutCullRate0,
-		app.ShortcutCullRate1,
-		app.ShortcutCullRate2,
-		app.ShortcutCullRate3,
-		app.ShortcutCullRate4,
-		app.ShortcutCullRate5,
 	}
 	compareGroup := []app.ShortcutID{
 		app.ShortcutCompareFocus,

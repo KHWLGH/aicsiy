@@ -197,7 +197,7 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context) {
 		})
 		msg := fmt.Sprintf(tr.ToastExifSavedFmt, filepath.Base(target))
 		if ctx != nil {
-			ctx.Toast(msg)
+			a.notify(ctx, msg)
 		} else {
 			a.pushToast(msg)
 		}

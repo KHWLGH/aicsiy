@@ -1839,7 +1839,40 @@
  	// Scene, in a canvas (NewCanvas), is what the image shows: renderers
  	// draw it into the image's texture whenever the version changes,
  	// rather than upload Pix, which the CPU renderer draws it into, and
-@@ -555,8 +569,323 @@ func (m *Image) Pixels() []byte {
+@@ -545,10 +559,28 @@ func (m *Image) Changed() { m.version++ }
+ // Pixels returns the pixels a renderer uploads or draws, re-creating them
+ // from Restore when an owner dropped them. The pixels stay then, until
+ // the owner drops them again or a renderer's upload does (Uploaded).
+ func (m *Image) Pixels() []byte {
+-	if m.Pix == nil && m.Restore != nil {
+-		m.Pix = m.Restore()
++	if m == nil || m.disposed.Load() {
++		return nil
+ 	}
+-	return m.Pix
++	m.mu.Lock()
++	if m.disposed.Load() {
++		m.mu.Unlock()
++		return nil
++	}
++	pix := m.Pix
++	if pix == nil && m.Restore != nil {
++		restore := m.Restore
++		m.mu.Unlock()
++		restored := restore()
++		m.mu.Lock()
++		if !m.disposed.Load() {
++			m.Pix = restored
++			pix = restored
++		}
++		m.mu.Unlock()
++		return pix
++	}
++	m.mu.Unlock()
++	return pix
+ }
+ 
+@@ -555,8 +587,323 @@ func (m *Image) Pixels() []byte {
  // Uploaded tells that a renderer uploaded the pixels, which an owner may
  // drop again.
  func (m *Image) Uploaded() {
@@ -5008,3 +5041,134 @@
  func (s *SVG) imageSize() (float32, float32) {
  	if s == nil {
  		return 0, 0
+--- a/internal/raster/image.go
++++ b/internal/raster/image.go
+@@ -5,12 +5,12 @@ import "github.com/egoist/mygo/internal/scene"
+ // imagePixels draws an unscaled image on whole pixels without bilinear
+ // sampling: every sample is exactly one texel. Clips and opacity still
+ // apply, and translucent pixels use the same blend as sampled images.
+-func (r *renderer) imagePixels(op *scene.Op, opacity float32) bool {
++func (r *renderer) imagePixels(op *scene.Op, pix []byte, opacity float32) bool {
+ 	img, src, dst := op.Image, op.Src, op.Rect
+ 	if img.Surface != nil || op.Grayscale || op.Pixelated || op.Color != (scene.Color{}) ||
+ 		op.Radii != ([4]float32{}) || src.W != dst.W || src.H != dst.H ||
+ 		src.W <= 0 || src.H <= 0 || src.X < 0 || src.Y < 0 ||
+-		src.X+src.W > float32(img.W) || src.Y+src.H > float32(img.H) || len(img.Pix) < 4*img.W*img.H {
++		src.X+src.W > float32(img.W) || src.Y+src.H > float32(img.H) || len(pix) < 4*img.W*img.H {
+ 		return false
+ 	}
+ 	// Keep pixel centres exactly representable through the sampled path's
+@@ -27,7 +27,7 @@ func (r *renderer) imagePixels(op *scene.Op, opacity float32) bool {
+ 	}
+ 	dx, dy := int(src.X)-int(dst.X), int(src.Y)-int(dst.Y)
+ 	for y := y0; y < y1; y++ {
+-		from := img.Pix[4*((y+dy)*img.W+x0+dx) : 4*((y+dy)*img.W+x1+dx)]
++		from := pix[4*((y+dy)*img.W+x0+dx) : 4*((y+dy)*img.W+x1+dx)]
+ 		to := r.dst.Pix[y*r.dst.Stride+4*x0 : y*r.dst.Stride+4*x1]
+ 		cl, ch := r.clipSolid(y)
+ 		for i := 0; i < len(from); i += 4 {
+--- a/internal/raster/raster.go
++++ b/internal/raster/raster.go
+@@ -1611,14 +1611,18 @@ func mixMask(src, dst byte, coverage uint32) byte {
+ 
+ func (r *renderer) image(op *scene.Op) {
+ 	img := op.Image
+-	if img == nil || img.W == 0 || img.H == 0 || op.Rect.Empty() || unflipped(op.Src).Empty() || img.Pixels() == nil {
++	if img == nil || img.W == 0 || img.H == 0 || op.Rect.Empty() || unflipped(op.Src).Empty() {
++		return
++	}
++	pix := img.Pixels()
++	if pix == nil {
+ 		return
+ 	}
+ 	opacity := op.Opacity
+ 	if opacity == 0 {
+ 		opacity = 1
+ 	}
+-	if r.imagePixels(op, opacity) {
++	if r.imagePixels(op, pix, opacity) {
+ 		return
+ 	}
+ 	radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
+@@ -1643,7 +1647,7 @@ func (r *renderer) image(op *scene.Op) {
+ 			if cov <= 0 {
+ 				continue
+ 			}
+-			c := sampleOp(op, op.Src.X+(px-op.Rect.X)*sx, op.Src.Y+(py-op.Rect.Y)*sy, abs32(sx), abs32(sy))
++			c := sampleOp(op, pix, op.Src.X+(px-op.Rect.X)*sx, op.Src.Y+(py-op.Rect.Y)*sy, abs32(sx), abs32(sy))
+ 			blend(row[4*x:4*x+4], c, cov)
+ 		}
+ 	}
+@@ -1651,7 +1655,7 @@ func (r *renderer) image(op *scene.Op) {
+ 
+ // sampleOp reads op's image at (u, v), where a pixel spans du by dv of
+ // its pixels, as op samples, grays and tints it.
+-func sampleOp(op *scene.Op, u, v, du, dv float32) [4]float32 {
++func sampleOp(op *scene.Op, pix []byte, u, v, du, dv float32) [4]float32 {
+ 	if op.Pixelated {
+ 		u, v = pixelated(u, du), pixelated(v, dv)
+ 	}
+@@ -1659,7 +1663,7 @@ func sampleOp(op *scene.Op, u, v, du, dv float32) [4]float32 {
+ 	if s := op.Image.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+ 		c = sampleNV12(op.Image, s, u, v, unflipped(op.Src))
+ 	} else {
+-		c = sample(op.Image, u, v, unflipped(op.Src))
++		c = samplePix(pix, op.Image.W, op.Image.H, u, v, unflipped(op.Src))
+ 	}
+ 	if op.Grayscale {
+ 		l := 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
+@@ -1732,7 +1736,14 @@ func sampleNV12(img *scene.Image, s *scene.Surface, u, v float32, src scene.Rect
+ // sample reads a premultiplied pixel at (u, v) with bilinear filtering,
+ // clamped to src.
+ func sample(img *scene.Image, u, v float32, src scene.Rect) [4]float32 {
+-	if len(img.Pix) < 4*img.W*img.H {
++	if img == nil {
++		return [4]float32{}
++	}
++	return samplePix(img.Pixels(), img.W, img.H, u, v, src)
++}
++
++func samplePix(pix []byte, w, h int, u, v float32, src scene.Rect) [4]float32 {
++	if len(pix) < 4*w*h {
+ 		// Pixels an owner dropped and a renderer did not restore: draw
+ 		// nothing rather than read past the slice.
+ 		return [4]float32{}
+@@ -1742,10 +1753,10 @@ func sample(img *scene.Image, u, v float32, src scene.Rect) [4]float32 {
+ 	tx, ty := u-float32(x0), v-float32(y0)
+ 	minX, minY := int(src.X), int(src.Y)
+ 	maxX, maxY := int(math.Ceil(float64(src.X+src.W)))-1, int(math.Ceil(float64(src.Y+src.H)))-1
+-	maxX, maxY = min(maxX, img.W-1), min(maxY, img.H-1)
++	maxX, maxY = min(maxX, w-1), min(maxY, h-1)
+ 	at := func(x, y int) []byte {
+ 		x, y = max(minX, min(x, maxX)), max(minY, min(y, maxY))
+-		return img.Pix[(y*img.W+x)*4:]
++		return pix[(y*w+x)*4:]
+ 	}
+ 	p00, p10, p01, p11 := at(x0, y0), at(x0+1, y0), at(x0, y0+1), at(x0+1, y0+1)
+ 	var c [4]float32
+--- a/internal/raster/transform.go
++++ b/internal/raster/transform.go
+@@ -74,8 +74,13 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
+ 	// them made again here, once for the whole operation, as the op reads
+ 	// them directly; without them it draws nothing.
+ 	var image *scene.Image
++	var imagePix []byte
+ 	if op.Kind == scene.OpImage {
+-		if op.Image == nil || op.Image.W == 0 || op.Image.H == 0 || unflipped(op.Src).Empty() || op.Image.Pixels() == nil {
++		if op.Image == nil || op.Image.W == 0 || op.Image.H == 0 || unflipped(op.Src).Empty() {
++			return
++		}
++		imagePix = op.Image.Pixels()
++		if imagePix == nil {
+ 			return
+ 		}
+ 		image = op.Image
+@@ -172,7 +177,7 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
+ 				sx, sy := op.Src.W/op.Rect.W, op.Src.H/op.Rect.H
+ 				ax, ay := inv.VectorAt(wx, wy, 1, 0)
+ 				bx, by := inv.VectorAt(wx, wy, 0, 1)
+-				c := sampleOp(op, op.Src.X+(lx-op.Rect.X)*sx, op.Src.Y+(ly-op.Rect.Y)*sy,
++				c := sampleOp(op, imagePix, op.Src.X+(lx-op.Rect.X)*sx, op.Src.Y+(ly-op.Rect.Y)*sy,
+ 					(abs32(ax)+abs32(bx))*abs32(sx), (abs32(ay)+abs32(by))*abs32(sy))
+ 				blend(p, c, cov*clip*opacityOf(op.Opacity))
+ 			case scene.OpEffect:

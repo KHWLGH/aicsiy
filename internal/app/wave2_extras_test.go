@@ -310,11 +310,6 @@ func TestWave2SettingsAnimSpeedArchiveEncodingAndAsyncOpen(t *testing.T) {
 	if cfg.MapProvider != "osm" || cfg.CropGrid != "thirds" {
 		t.Fatalf("unexpected Wave 2 defaults: map=%q grid=%q", cfg.MapProvider, cfg.CropGrid)
 	}
-	cfg.TriageFolders = []string{
-		`C:\Photos\Pick`, `C:\Photos\Pick`, "",
-		`C:\Photos\2`, `C:\Photos\3`, `C:\Photos\4`, `C:\Photos\5`,
-		`C:\Photos\6`, `C:\Photos\7`, `C:\Photos\8`, `C:\Photos\9`, `C:\Photos\10_over_limit`,
-	}
 	cfg.MapProvider = "amap"
 	cfg.CropGrid = "golden"
 	cfg.CustomCropRatio = "2.39:1"
@@ -326,9 +321,6 @@ func TestWave2SettingsAnimSpeedArchiveEncodingAndAsyncOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := LoadSettings(cfgPath)
-	if len(got.TriageFolders) != MaxTriageFolders {
-		t.Fatalf("TriageFolders len = %d, want %d (%v)", len(got.TriageFolders), MaxTriageFolders, got.TriageFolders)
-	}
 	if got.MapProvider != "amap" || got.CropGrid != "golden" || got.CustomCropRatio != "2.39:1" ||
 		!got.SlideshowShuffle || !got.SlideshowPureCanvas || got.ArchiveEncoding != "shift-jis" || got.SortMode != SortByDateTaken {
 		t.Fatalf("Wave 2 settings mismatch after reload: %+v", got)
@@ -481,9 +473,9 @@ func TestAllDefaultShortcutsHaveZeroOverlapConflicts(t *testing.T) {
 		}
 	}
 
-	// 2. Verify all 12 ScopeAnnotate tool shortcuts + 4 new Wave 2 shortcuts exist and have non-empty labels.
+	// 2. Verify all 12 ScopeAnnotate tool shortcuts + remaining Wave 2 shortcuts exist and have non-empty labels.
 	required := []ShortcutID{
-		ShortcutPixelInspector, ShortcutQuickTriage, ShortcutToggleDualPage, ShortcutCompareDiff,
+		ShortcutPixelInspector, ShortcutToggleDualPage, ShortcutCompareDiff,
 		ShortcutAnnSelect, ShortcutAnnArrow, ShortcutAnnLine, ShortcutAnnRect,
 		ShortcutAnnEllipse, ShortcutAnnPen, ShortcutAnnMarker, ShortcutAnnStep,
 		ShortcutAnnText, ShortcutAnnMosaic, ShortcutAnnEraser, ShortcutAnnSpotlight,

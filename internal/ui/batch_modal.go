@@ -202,6 +202,16 @@ func (a *AppUI) openBatchTrash(paths []string) bool {
 	return true
 }
 
+func (a *AppUI) forgetPathCaches(p string) {
+	if a.thumbStore != nil {
+		a.thumbStore.Invalidate(p)
+	}
+	if a.metaStore != nil {
+		a.metaStore.Invalidate(p)
+	}
+	a.invalidateThumbAlpha(p)
+}
+
 // trashBatchPaths moves paths to the Recycle Bin (asynchronously on desktop hosts) and prunes the playlist.
 func (a *AppUI) trashBatchPaths(paths []string) {
 	st := a.State

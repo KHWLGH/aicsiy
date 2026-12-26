@@ -56,7 +56,7 @@
   <sub><strong>圆柱旋转刻度轮与三卡片裁剪（<code>C</code>）</strong> — 无边框 3D 圆柱校直刻度轮、水平校准标尺、3D 透视矫正、智能去白边与输出尺寸缩放。</sub>
 </p>
 
-> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [双图与四图对比](docs/GUIDE.zh-CN.md#双图与四图对比) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [12 工具标注](docs/GUIDE.zh-CN.md#12-工具标注工作区) · [图库挑片与批处理](docs/GUIDE.zh-CN.md#图库挑片批处理与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心) · [压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)
+> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [双图对比](docs/GUIDE.zh-CN.md#双图对比) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [12 工具标注](docs/GUIDE.zh-CN.md#12-工具标注工作区) · [图库与批处理](docs/GUIDE.zh-CN.md#图库批处理与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心) · [压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)
 
 ## 核心特性
 
@@ -64,10 +64,10 @@
 - **37 种查看与 11 种导出格式**：涵盖高速多核相机 RAW（`aicsiy-raw.dll`，ABI v4 RCD / X-Trans Markesteijn / DNG 双光源与 HueSatMap / Display P3 & Adobe RGB / 16 位，macOS/Linux 支持 `purego` 动态加载）、AVIF/HEIC/JXL、OpenEXR（含 PIZ/B44/DWA）、分层 PSD/PSB、BigTIFF、异步瓦片 SVG 与 WebP/GIF/APNG 动图（含 `0.25x–2.0x` 倍速与拆帧导出），支持纯 Go 有损 `VP8` / 无损 `VP8L` WebP、16 位 HDR PNG / 10 位 HDR HEIC·AVIF·JXL、真无损 JPEG 8×8 DCT 旋转与原地无损 EXIF 编辑（[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)）。
 - **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，原生支持 OpenEXR、PQ/HLG、**UltraHDR JPEG**、**Apple HDR HEIC** 与 ISO 21496-1 Gain-Map AVIF；搭配 Windows WCS / macOS CoreGraphics / Linux X11·colord 实时多屏 ICC、ICC v4 `mAB`/`mBA`/`mpet`、ISO 18619 黑点补偿、GPU 显示器 ICC 3D LUT 与线性光 Lanczos Mipmap。
 - **120Hz 快编、裁剪与 12 工具标注**：同窗 16 项 GPU 滑块（含降噪与胶片颗粒）、**自定义预设**、**`.cube` 3D LUT**、样条曲线、**8 色域 HSL**、无损瑕疵点修、3D 圆柱校直刻度轮、智能去白边、EXIF 相框与角落水印、**12 工具标注**（新增聚光灯及全工具单键切换）与原子保存防误覆盖。
-- **双图与 2×2 四图对比（`C`）**：支持左右并排、上下并排、卷帘叠图、**像素差异热力图（`Shift+D`，`compareDiff` GPU 着色器）**与 **2×2 四图网格选片对比**，配备归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读保护。
-- **图库挑片、批处理与快捷归档**：图库（`G`）支持零落盘会话挑片（**精选 `Shift+P` / 淘汰 `Shift+X` / `0–5` 星级 `Ctrl+0`–`Ctrl+5`**）、多维筛选语法（`ext:` / `type:` / `flag:` / `star>=` / `>4k`）、多选批量移动/复制/模板重命名/转码导出/删除，以及看图与图库通用的 **1–9 键快捷分类归档（`M`，支持 `Ctrl+Z` 撤回）**。
-- **阅读分析与桌面工具**：**像素取色放大镜与测距标尺（`Shift+I`）**、**双页漫画阅读（`3`，支持从左到右与日漫从右到左）**、原生**系统 OCR**（Windows WinRT、macOS Apple Vision、Linux `tesseract`）文字识别与纯 Go **二维码识别**、检查器 RGB 分量波与 GPS 地图跳转、最近打开记录、支持 2 层**嵌套压缩包与 CJK 多编码识别**（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
-- **桌面日用打磨与安全保障**：`LCMapStringEx` 高速拼音排序（Unix 纯 Go 回退）、零锁目录监听（`SHChangeNotifyRegister` / `kqueue` / `inotify`）、原生 OLE 拖出、OneDrive/iCloud 云端占位检测、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，流式 Seek 覆盖 PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW 及 Win10·LTSC 条件补位 WebP/HEIC/AVIF/JXL）、Linux `.desktop` 桌面集成、应用内自定义 UI 缩放（`75%–200%`）、多屏壁纸构图（Windows COM / macOS CoreGraphics + `osascript` / Linux `xrandr` + 桌面环境自动识别）、macOS/Linux CUPS 打印、官方 GitHub Releases HTTPS 直连 fail-closed SHA-256 安全更新（**设置 → 关于**）、`System32` DLL 搜索路径加固与 **82 项快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
+- **双图对比（`C`）**：支持左右并排、上下并排、卷帘叠图与 **像素差异热力图（`Shift+D`，`compareDiff` GPU 着色器）**，配备归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读保护。
+- **轻量图库与批处理（`G`）**：单行 40px 顶栏（左侧搜索框 + 数量，右侧精简为 `筛选 ▾` 与 `排序 ▾` 两个下拉面板，涵盖类型筛选、缩略图大小、全选、6 种排序与升降序/重排），支持筛选语法（`ext:` / `type:` / `>4k` / `<1080p`）以及多选批量移动/复制/模板重命名/转码导出/删除/双图对比。
+- **阅读分析与克制通知**：拆分重做的**取色器（`11×11` 放大镜、可点切 `HEX`/`RGB`/`HSL`、方向键微调）**与**测距标尺（无放大镜遮挡、`Shift` 0°/45°/90° 吸附、端点拖拽、点击徽章复制、右键退出）**（`Shift+I`），**双页漫画阅读（`3`，支持从左到右与日漫从右到左）**、原生**系统 OCR**（Windows WinRT、macOS Apple Vision、Linux `tesseract`）文字识别与纯 Go **二维码识别**、检查器 RGB 分量波与 GPS 地图跳转、最近打开记录、**底部居中单槽位克制 HUD 提示**（普通操作 `1.6s` 点击穿透、错误提示 `5s` 可点击复制与关闭，零堆叠），支持 2 层**嵌套压缩包与 CJK 多编码识别**（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
+- **桌面日用打磨与安全保障**：`LCMapStringEx` 高速拼音排序（Unix 纯 Go 回退）、零锁目录监听（`SHChangeNotifyRegister` / `kqueue` / `inotify`）、原生 OLE 拖出、OneDrive/iCloud 云端占位检测、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，流式 Seek 覆盖 PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW 及 Win10·LTSC 条件补位 WebP/HEIC/AVIF/JXL）、Linux `.desktop` 桌面集成、应用内自定义 UI 缩放（`75%–200%`）、多屏壁纸构图（Windows COM / macOS CoreGraphics + `osascript` / Linux `xrandr` + 桌面环境自动识别）、macOS/Linux CUPS 打印、官方 GitHub Releases HTTPS 直连 fail-closed SHA-256 安全更新（**设置 → 关于**）、`System32` DLL 搜索路径加固与 **85 项快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
 - **纯 Go 单文件与体积控制**：主程序 `aicsiy.exe` 全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖（Windows x64 **`20.70 MiB`**，内嵌 **6 套** 预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`）；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）仅依赖系统/UCRT 运行库。各平台发行产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
 
 ## 下载与安装
@@ -88,7 +88,7 @@
 
 | 文档 | 内容覆盖 |
 | :--- | :--- |
-| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装版与便携模式上手、全部工作区与快编/挑片/批处理/OCR/双页功能、嵌套压缩包、37+11 格式与 HDR/ICC、82 项快捷键与手势 |
+| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装版与便携模式上手、全部工作区与快编/图库/批处理/OCR/双页功能、嵌套压缩包、37+11 格式与 HDR/ICC、85 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、6 套预编译着色器、RAW ABI v4、多平台 ICC/补丁、安全加固、构建测试与发版打包 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | `v1.2.0` vs `v1.1.6` RAW / 缩略图 / 调色 / CIEDE2000 显色准确度复测、历史内存与显存基线、像素等价复核与体积 |
 | **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.2.1](changelog/1.2.1/zh-CN.md)** · [English](changelog/1.2.1/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |

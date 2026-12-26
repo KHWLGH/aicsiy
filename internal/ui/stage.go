@@ -400,7 +400,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	})
 
 	// 6. Right-click Liquid Glass Context Menu anchored anywhere on the stage
-	// (when Pixel Inspector is active, right-click cycles HEX / RGB / HSL copy format instead).
+	// (when Eyedropper / Ruler is active, right-click exits the tool instead).
 	if !a.pixelInsp.active {
 		a.buildStageContextMenu(c, stage, stageW, stageH, imgW, imgH, insets)
 	}
@@ -914,7 +914,7 @@ func (a *AppUI) buildCanvasSurface(
 
 	a.buildQuickEditStageOverlay(c, dispRect, asset)
 	if !dual.paired {
-		a.buildPixelInspectorOverlay(c, stageW, stageH, dispRect, topClip, botClip, asset)
+		a.buildPixelInspectorOverlay(c, stageW, stageH, imgW, imgH, insets, dispRect, topClip, botClip, asset)
 	}
 
 	return a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, topClip, botClip, asset)
@@ -967,7 +967,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	empty := myui.Column(c.Key("empty-darkroom")).
 		Fill().Center().Padding(topBarHeight+16, 20, 24, 20).
 		DragWindow()
-	modalOpen := st.PaletteOpen || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.triageModalOpen() || a.batchModalOpen() || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+	modalOpen := st.PaletteOpen || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.batchModalOpen() || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	empty.Children(func() {
 		if !modalOpen {
 			myui.Text(c, hint).FontSize(12).TextColor(hintCol).NoWrap()

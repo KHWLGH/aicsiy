@@ -130,7 +130,7 @@ func (a *AppUI) submitRename(c *myui.Context) {
 	a.renameExt = ""
 	a.renameErr = ""
 	if c != nil {
-		c.Toast(fmt.Sprintf(a.tr().ToastRenamedFmt, filepath.Base(newPath)))
+		a.notify(c, fmt.Sprintf(a.tr().ToastRenamedFmt, filepath.Base(newPath)))
 	}
 }
 
@@ -145,7 +145,7 @@ func (a *AppUI) requestTrashCurrent(c *myui.Context) {
 	}
 	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(cur) {
 		if c != nil {
-			c.Toast(a.tr().ToastArchiveReadOnly)
+			a.notify(c, a.tr().ToastArchiveReadOnly)
 		} else {
 			a.pushToast(a.tr().ToastArchiveReadOnly)
 		}
@@ -175,7 +175,7 @@ func (a *AppUI) requestPermDeleteCurrent(c *myui.Context) {
 	}
 	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(cur) {
 		if c != nil {
-			c.Toast(a.tr().ToastArchiveReadOnly)
+			a.notify(c, a.tr().ToastArchiveReadOnly)
 		} else {
 			a.pushToast(a.tr().ToastArchiveReadOnly)
 		}
@@ -210,7 +210,7 @@ func (a *AppUI) copyCurrentFileToClipboard(c *myui.Context) {
 	}
 	a.State.MarkClipboardNonSensitive()
 	if c != nil {
-		c.Toast(a.tr().ToastCopyFileClip)
+		a.notify(c, a.tr().ToastCopyFileClip)
 	}
 }
 
@@ -484,7 +484,7 @@ func (a *AppUI) refreshFolderAndCurrent(c *myui.Context) {
 		a.State.ReloadCurrentFile()
 	}
 	if c != nil {
-		c.Toast(a.tr().ToastRefreshed)
+		a.notify(c, a.tr().ToastRefreshed)
 	}
 }
 
@@ -968,7 +968,7 @@ func (a *AppUI) executeStripMetadata(c *myui.Context, target string) {
 		}
 		msg := fmt.Sprintf(tr.ToastMetadataStrippedFmt, filepath.Base(target))
 		if ctx != nil {
-			ctx.Toast(msg)
+			a.notify(ctx, msg)
 		} else {
 			a.pushToast(msg)
 		}

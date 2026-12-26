@@ -22,21 +22,6 @@ import (
 // never triggers cache eviction thrashing even on 10,000+ photo directories.
 const galleryPageSize = 120
 
-// galleryToolbarHeight is the slim Light Table toolbar (filters · selection · density) docked under the top bar.
-const galleryToolbarHeight = float32(36)
-
-// galleryFilterInTopBarMinW is the window width from which the filter capsule sits beside the search box.
-const galleryFilterInTopBarMinW = float32(1100)
-
-// gallerySortTrackMinW is the window width from which every sort mode is shown as a segmented track.
-const gallerySortTrackMinW = float32(1100)
-
-// gallerySortTopBarMinW is the window width from which the 6-item sort segmented track fits comfortably
-// inside the 40px top bar right zone without encroaching on the dead-center [Gallery | View | Edit] tabs.
-// Between gallerySortTrackMinW and gallerySortTopBarMinW (e.g. 1280x800), the full sort track docks cleanly
-// on the right end of the Light Table toolbar row below the top bar.
-const gallerySortTopBarMinW = float32(1520)
-
 // galleryDensity selects the Light Table thumbnail size.
 type galleryDensity uint8
 
@@ -73,17 +58,18 @@ type gallerySelection struct {
 	pruneAt uint64
 }
 
-// wave2bUIState holds every Wave 2B UI-only state (gallery multi-select, density, marquee, triage and
-// batch modals, slideshow/animation extras) outside the AppUI struct so root.go stays untouched.
+// wave2bUIState holds every Wave 2B UI-only state (gallery multi-select, density, marquee,
+// popover toggles, batch modal, slideshow/animation extras) outside the AppUI struct.
 type wave2bUIState struct {
-	sel         gallerySelection
-	density     galleryDensity
-	marquee     galleryMarquee
-	zoomAccum   float32
-	triage      triageModalState
-	batch       batchModalState
-	play        playbackW2BState
-	lastFilterK app.FilterKind
+	sel               gallerySelection
+	density           galleryDensity
+	marquee           galleryMarquee
+	zoomAccum         float32
+	filterPopoverOpen bool
+	sortPopoverOpen   bool
+	batch             batchModalState
+	play              playbackW2BState
+	lastFilterK       app.FilterKind
 }
 
 var wave2bStates sync.Map // *AppUI -> *wave2bUIState
@@ -138,7 +124,14 @@ func (a *AppUI) toggleGallery() {
 		a.galleryScrollGen++
 		a.galleryScrollNeed = true
 		a.galleryClearSelection()
-		a.w2b().marquee = galleryMarquee{}
+		ws := a.w2b()
+		ws.marquee = galleryMarquee{}
+		ws.filterPopoverOpen = false
+		ws.sortPopoverOpen = false
+	} else {
+		ws := a.w2b()
+		ws.filterPopoverOpen = false
+		ws.sortPopoverOpen = false
 	}
 }
 
@@ -212,18 +205,6 @@ func (a *AppUI) gallerySelectPaths(paths []string) {
 	for _, p := range paths {
 		a.gallerySetSelected(p, true)
 	}
-}
-
-// galleryCullingTargets returns the multi-selected paths when >=1 is selected,
-// otherwise the currently focused match path.
-func (a *AppUI) galleryCullingTargets(matches []app.FilterMatch) []string {
-	if sel := a.gallerySelectionPaths(); len(sel) > 0 {
-		return sel
-	}
-	if a.gallerySelected >= 0 && a.gallerySelected < len(matches) {
-		return []string{matches[a.gallerySelected].Path}
-	}
-	return nil
 }
 
 // gallerySelectionPaths returns the multi-selected paths in playlist order.
@@ -371,27 +352,9 @@ func gallerySortDefaultDesc(mode app.SortMode) bool {
 	return mode == app.SortByModTime || mode == app.SortBySize || mode == app.SortByDateTaken
 }
 
-// applyGallerySort selects a sort mode from the Light Table, toggling direction when re-picked
-// (re-picking Shuffle re-rolls the order instead).
-func (a *AppUI) applyGallerySort(c *myui.Context, mode app.SortMode) {
-	st := a.State
-	if st.Settings.SortMode == mode {
-		if mode == app.SortByShuffle {
-			a.reshuffleGallery(c)
-			return
-		}
-		st.SetSort(mode, !st.Settings.SortDesc)
-		return
-	}
-	st.SetSort(mode, gallerySortDefaultDesc(mode))
-}
-
-func (a *AppUI) reshuffleGallery(c *myui.Context) {
+func (a *AppUI) reshuffleGallery(_ *myui.Context) {
 	a.State.Reshuffle()
 	a.galleryScrollNeed = true
-	if c != nil {
-		c.Toast(a.tr().ToastReshuffled)
-	}
 }
 
 func gallerySortLabel(tr *i18n.Strings, mode app.SortMode) string {
@@ -403,71 +366,20 @@ func gallerySortLabel(tr *i18n.Strings, mode app.SortMode) string {
 	return tr.SortByName
 }
 
-// buildGalleryFilterSegment renders the compact media-type filter capsule (全部 / RAW / 动图 / 静图).
-func (a *AppUI) buildGalleryFilterSegment(c *myui.Context, tr *i18n.Strings, keyPrefix string) {
-	st := a.State
-	opts := []struct {
-		kind  app.FilterKind
-		label string
-	}{
-		{app.FilterAll, tr.FilterAll},
-		{app.FilterRAW, tr.FilterRAW},
-		{app.FilterAnimated, tr.FilterAnimated},
-		{app.FilterStatic, tr.FilterStatic},
-	}
-	track := myui.Row(c.Key(keyPrefix+"-filter-track")).
-		Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
-		Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
-	track.Children(func() {
-		for _, o := range opts {
-			o := o
-			act := st.Playlist.FilterKind() == o.kind
-			btn := myui.Box(c.Key(keyPrefix+"-filter-"+strconv.Itoa(int(o.kind)))).
-				Height(20).Padding(0, 8).Center().Cursor(myui.CursorPointer).
-				Radius(RadiusSubControl).Label(o.label)
-			if act {
-				btn.Background(ColorSegmentedThumbBg)
-			} else if btn.Hovered() {
-				btn.Background(ColorChromeHoverBg)
-			}
-			fg := ColorTextMuted
-			weight := 500
-			if act || btn.Hovered() {
-				fg = ColorTextPrimary
-			}
-			if act {
-				weight = 600
-			}
-			btn.Children(func() {
-				myui.Text(c, o.label).FontSize(11).FontWeight(weight).TextColor(fg).NoWrap()
-			})
-			if btn.Clicked() {
-				a.setGalleryFilterKind(o.kind)
-			}
-		}
-	})
-}
-
-// buildTopBarGalleryLeft renders Gallery search and match count inside the left zone of the 44px top bar.
+// buildTopBarGalleryLeft renders the clean minimal search box and subtle match count on the left of the 40px top bar.
 func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.Strings) {
 	st := a.State
 	prevQuery := a.galleryQuery
 	matches := st.Playlist.Filter(a.galleryQuery)
 
-	myui.Box(c).Padding(2, 7).Radius(RadiusControl).Background(ColorControlFillBg).Border(1, ColorControlBorder).Shrink(0).Children(func() {
-		myui.Text(c, fmt.Sprintf(tr.GalleryCountFmt, len(matches))).
-			FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap()
-	})
-
-	searchMaxW := float32(230)
+	searchMaxW := float32(210)
 	if winW < 820 {
-		searchMaxW = 136
+		searchMaxW = 130
 	}
 	searchBox := myui.Row(c.Key("gallery-search-box")).
 		Grow(1).MinWidth(80).MaxWidth(searchMaxW).Height(26).Padding(0, 8).Gap(6).
 		AlignItems(myui.Center).Radius(RadiusControl).
-		Background(ColorControlFillBg).Border(1, ColorControlBorder).
-		Tooltip(tr.GalleryFilterHint)
+		Background(ColorControlFillBg).Border(1, ColorControlBorder)
 	searchFocused := false
 	searchBox.Children(func() {
 		myui.Icon(c, IconSearch).Size(12, 12).TextColor(ColorTextMuted).Shrink(0)
@@ -475,7 +387,7 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 			Grow(1).MinWidth(0).FontSize(11.5).Padding(0).
 			Background(myui.Transparent).Border(0, myui.Transparent).
 			FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
-			Placeholder(tr.GalleryFilterHint).Label(tr.GallerySearchHint)
+			Placeholder(tr.GallerySearchHint).Label(tr.GallerySearchHint)
 		searchFocused = inp.Focused()
 		if inp.Submitted() && len(matches) > 0 {
 			sel := max(min(a.gallerySelected, len(matches)-1), 0)
@@ -501,9 +413,9 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	if searchFocused {
 		searchBox.Border(1, ColorAccentBorder)
 	}
-	if winW >= galleryFilterInTopBarMinW {
-		a.buildGalleryFilterSegment(c, tr, "gtop")
-	}
+	myui.Text(c, strconv.Itoa(len(matches))).
+		FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).
+		NoWrap().Shrink(0)
 	if a.galleryQuery != prevQuery {
 		a.galleryPage = 0
 		a.gallerySelected = 0
@@ -512,33 +424,112 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	}
 }
 
-// buildTopBarGalleryRight renders compact sort controls inside the right zone of the 44px top bar
-// when wide enough to clear the centered workspace tabs (winW >= gallerySortTopBarMinW) or as a compact
-// cycle pill on narrow windows (winW < gallerySortTrackMinW). At mid-desktop widths (1100..1519 DIPs),
-// the full sort track docks cleanly on the right of gallery-toolbar below the top bar.
+// buildTopBarGalleryRight renders exactly two compact dropdown buttons (Filter & Sort) on the right
+// side of the single 40px Gallery top bar, keeping the grid clean and uncluttered across all widths.
 func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.Strings) {
-	if winW >= gallerySortTopBarMinW {
-		a.buildGallerySortControls(c, winW, tr, true)
-	} else if winW < gallerySortTrackMinW {
-		a.buildGallerySortControls(c, winW, tr, false)
-	}
-}
-
-func (a *AppUI) buildGallerySortControls(c *myui.Context, winW float32, tr *i18n.Strings, fullTrack bool) {
 	st := a.State
-	shuffleActive := st.Settings.SortMode == app.SortByShuffle
+	ws := a.w2b()
+	matches := st.Playlist.Filter(a.galleryQuery)
+	curKind := st.Playlist.FilterKind()
+	filtered := curKind != app.FilterAll
 
-	if fullTrack {
-		track := myui.Row(c.Key("gallery-sort-track")).
-			Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
+	// 1. Filter dropdown button (Type filter + Thumbnail size + Select all / Clear)
+	filterLabel := tr.GalleryFilterBtn
+	if filtered {
+		switch curKind {
+		case app.FilterRAW:
+			filterLabel = tr.FilterRAW
+		case app.FilterAnimated:
+			filterLabel = tr.FilterAnimated
+		case app.FilterStatic:
+			filterLabel = tr.FilterStatic
+		}
+	}
+	filterBtn := myui.Row(c.Key("gallery-filter-btn")).
+		Height(26).Padding(0, 8).Gap(4).AlignItems(myui.Center).Shrink(0).
+		Cursor(myui.CursorPointer).Label(filterLabel).Tooltip(tr.GalleryFilterBtn)
+	StyleSubtleBtn(filterBtn, RadiusControl, ws.filterPopoverOpen || filtered, filterBtn.Hovered())
+	filterFg := ColorTextSecondary
+	if ws.filterPopoverOpen || filtered || filterBtn.Hovered() {
+		filterFg = ColorTextPrimary
+	}
+	filterBtn.Children(func() {
+		if filtered {
+			myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
+		}
+		myui.Text(c, filterLabel).FontSize(11.5).FontWeight(500).TextColor(filterFg).NoWrap()
+		myui.Icon(c, IconChevronDown).Size(10, 10).TextColor(ColorTextMuted).Shrink(0)
+	})
+	if filterBtn.Clicked() {
+		want := !ws.filterPopoverOpen
+		if want {
+			ws.sortPopoverOpen = false
+			a.dismissTransientPopovers()
+		}
+		ws.filterPopoverOpen = want
+	}
+	myui.PopoverBase(c, filterBtn, &ws.filterPopoverOpen, func(panel myui.Element) {
+		panel.AttachTo(filterBtn, myui.AnchorBottom, myui.AnchorTop).Margin(8, 0, 0, 0)
+		panel.Width(212).Padding(8).Gap(6).Label(tr.GalleryFilterBtn)
+		a.styleAcrylicPopover(panel, RadiusModal)
+
+		myui.Text(c, tr.GalleryTypeHeading).Padding(2, 6, 0, 6).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted).NoWrap()
+		typeOpts := []struct {
+			kind  app.FilterKind
+			label string
+		}{
+			{app.FilterAll, tr.FilterAll},
+			{app.FilterRAW, tr.FilterRAW},
+			{app.FilterAnimated, tr.FilterAnimated},
+			{app.FilterStatic, tr.FilterStatic},
+		}
+		myui.Column(c.Key("gpop-types")).FillWidth().Gap(1).Children(func() {
+			for _, o := range typeOpts {
+				o := o
+				act := curKind == o.kind
+				row := myui.Row(c.Key("gpop-type-"+strconv.Itoa(int(o.kind)))).
+					FillWidth().Height(28).Padding(0, 8).Gap(8).AlignItems(myui.Center).
+					Radius(RadiusControl).Cursor(myui.CursorPointer).Label(o.label)
+				if act {
+					row.Background(ColorActiveNeutralBg)
+				} else if row.Hovered() {
+					row.Background(ColorChromeHoverBg)
+				}
+				fg := ColorTextSecondary
+				weight := 500
+				if act || row.Hovered() {
+					fg = ColorTextPrimary
+				}
+				if act {
+					weight = 600
+				}
+				row.Children(func() {
+					myui.Box(c).Size(12, 12).Center().Shrink(0).Children(func() {
+						if act {
+							myui.Icon(c, IconCheck).Size(11, 11).TextColor(ColorAccentBright)
+						}
+					})
+					myui.Text(c, o.label).Grow(1).MinWidth(0).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap()
+				})
+				if row.Clicked() {
+					a.setGalleryFilterKind(o.kind)
+				}
+			}
+		})
+
+		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+		myui.Text(c, tr.GalleryDensityHeading).Padding(0, 6).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted).NoWrap()
+		densTrack := myui.Row(c.Key("gpop-density-track")).
+			FillWidth().Height(28).Padding(2).Gap(2).AlignItems(myui.Center).
 			Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
-		track.Children(func() {
-			for _, sm := range gallerySortModes(tr) {
-				sm := sm
-				act := st.Settings.SortMode == sm.mode
-				btn := myui.Box(c.Key("gsort-"+strconv.Itoa(int(sm.mode)))).
-					Height(20).Padding(0, 7).Center().Cursor(myui.CursorPointer).Label(sm.label)
-				btn.Radius(RadiusSubControl)
+		densLabels := [...]string{tr.GalleryDensityCompact, tr.GalleryDensityStandard, tr.GalleryDensityLarge}
+		densTrack.Children(func() {
+			for d := galleryDensityCompact; d <= galleryDensityLarge; d++ {
+				d := d
+				act := ws.density == d
+				btn := myui.Box(c.Key("gallery-density-"+strconv.Itoa(int(d)))).
+					Grow(1).Basis(0).Height(22).Center().Radius(RadiusSubControl).
+					Cursor(myui.CursorPointer).Label(densLabels[d])
 				if act {
 					btn.Background(ColorSegmentedThumbBg)
 				} else if btn.Hovered() {
@@ -546,73 +537,194 @@ func (a *AppUI) buildGallerySortControls(c *myui.Context, winW float32, tr *i18n
 				}
 				fg := ColorTextMuted
 				weight := 500
+				if act || btn.Hovered() {
+					fg = ColorTextPrimary
+				}
 				if act {
-					fg = ColorTextPrimary
 					weight = 600
-				} else if btn.Hovered() {
-					fg = ColorTextPrimary
 				}
 				btn.Children(func() {
-					myui.Text(c, sm.label).FontSize(11).FontWeight(weight).TextColor(fg).NoWrap()
+					myui.Text(c, densLabels[d]).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap()
 				})
 				if btn.Clicked() {
-					a.applyGallerySort(c, sm.mode)
+					a.setGalleryDensity(d)
 				}
 			}
 		})
-	} else {
-		curSortLbl := gallerySortLabel(tr, st.Settings.SortMode)
-		cycBtn := myui.Row(c.Key("gallery-sort-compact")).
-			Height(26).Padding(0, 8).Gap(4).AlignItems(myui.Center).Shrink(0).
-			Cursor(myui.CursorPointer).Label(curSortLbl)
-		StyleSubtleBtn(cycBtn, RadiusControl, false, cycBtn.Hovered())
-		cycBtn.Children(func() {
-			myui.Text(c, curSortLbl).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-		})
-		if cycBtn.Clicked() {
-			modes := gallerySortModes(tr)
-			next := modes[0].mode
-			for i, o := range modes {
-				if o.mode == st.Settings.SortMode {
-					next = modes[(i+1)%len(modes)].mode
-					break
+
+		if len(matches) > 0 {
+			selCount := a.gallerySelectedCount()
+			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+			myui.Row(c.Key("gpop-sel-actions")).FillWidth().Gap(4).Children(func() {
+				selAllBtn := myui.Row(c.Key("gallery-select-all")).
+					Grow(1).Basis(0).Height(26).Padding(0, 8).Gap(4).Center().
+					Radius(RadiusControl).Cursor(myui.CursorPointer).Label(tr.GallerySelectAll)
+				StyleSubtleBtn(selAllBtn, RadiusControl, false, selAllBtn.Hovered())
+				selAllBtn.Children(func() {
+					myui.Text(c, tr.GallerySelectAll).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+				})
+				if selAllBtn.Clicked() {
+					a.gallerySelectAll(matches)
+					ws.filterPopoverOpen = false
 				}
-			}
-			st.SetSort(next, gallerySortDefaultDesc(next))
+				if selCount > 0 {
+					clrBtn := myui.Row(c.Key("gallery-clear-sel")).
+						Grow(1).Basis(0).Height(26).Padding(0, 8).Gap(4).Center().
+						Radius(RadiusControl).Cursor(myui.CursorPointer).Label(tr.GalleryClearSelection)
+					StyleSubtleBtn(clrBtn, RadiusControl, false, clrBtn.Hovered())
+					clrBtn.Children(func() {
+						myui.Text(c, tr.GalleryClearSelection).FontSize(11.5).FontWeight(500).TextColor(ColorTextSecondary).NoWrap()
+					})
+					if clrBtn.Clicked() {
+						a.galleryClearSelection()
+						ws.filterPopoverOpen = false
+					}
+				}
+			})
 		}
-	}
+	})
 
-	if shuffleActive {
-		reBtn := myui.Row(c.Key("gallery-reshuffle")).
-			Height(26).Padding(0, 9).Gap(5).AlignItems(myui.Center).Shrink(0).
-			Cursor(myui.CursorPointer).Tooltip(tr.ReshuffleBtn).Label(tr.ReshuffleBtn)
-		StyleSubtleBtn(reBtn, RadiusControl, false, reBtn.Hovered())
-		reBtn.Children(func() {
-			myui.Icon(c, IconReset).Size(11.5, 11.5).TextColor(ColorTextPrimary)
-			if winW >= 900 {
-				myui.Text(c, tr.ReshuffleBtn).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-			}
-		})
-		if reBtn.Clicked() {
-			a.reshuffleGallery(c)
-		}
-		return
-	}
-
+	// 2. Sort dropdown button (6 sort modes + Asc/Desc or Reshuffle)
 	dirSym := "↑"
 	if st.Settings.SortDesc {
 		dirSym = "↓"
 	}
-	dirBtn := myui.Box(c.Key("gallery-sort-dir")).
-		Size(26, 26).Center().Shrink(0).Cursor(myui.CursorPointer).
-		Tooltip(tr.SortAsc + " / " + tr.SortDesc).Label(dirSym)
-	StyleSubtleBtn(dirBtn, RadiusControl, false, dirBtn.Hovered())
-	dirBtn.Children(func() {
-		myui.Text(c, dirSym).FontSize(11.5).Font(FontMono).Bold().TextColor(ColorTextPrimary)
-	})
-	if dirBtn.Clicked() {
-		st.SetSort(st.Settings.SortMode, !st.Settings.SortDesc)
+	sortBtnText := tr.GallerySortBtn
+	if winW >= 1080 {
+		sortBtnText = gallerySortLabel(tr, st.Settings.SortMode)
 	}
+	if st.Settings.SortMode != app.SortByShuffle {
+		sortBtnText += " " + dirSym
+	}
+	sortBtn := myui.Row(c.Key("gallery-sort-btn")).
+		Height(26).Padding(0, 8).Gap(4).AlignItems(myui.Center).Shrink(0).
+		Cursor(myui.CursorPointer).Label(sortBtnText).Tooltip(tr.GallerySortBtn)
+	StyleSubtleBtn(sortBtn, RadiusControl, ws.sortPopoverOpen, sortBtn.Hovered())
+	sortFg := ColorTextSecondary
+	if ws.sortPopoverOpen || sortBtn.Hovered() {
+		sortFg = ColorTextPrimary
+	}
+	sortBtn.Children(func() {
+		myui.Text(c, sortBtnText).FontSize(11.5).FontWeight(500).TextColor(sortFg).NoWrap()
+		myui.Icon(c, IconChevronDown).Size(10, 10).TextColor(ColorTextMuted).Shrink(0)
+	})
+	if sortBtn.Clicked() {
+		want := !ws.sortPopoverOpen
+		if want {
+			ws.filterPopoverOpen = false
+			a.dismissTransientPopovers()
+		}
+		ws.sortPopoverOpen = want
+	}
+	myui.PopoverBase(c, sortBtn, &ws.sortPopoverOpen, func(panel myui.Element) {
+		panel.AttachTo(sortBtn, myui.AnchorBottom, myui.AnchorTop).Margin(8, 0, 0, 0)
+		panel.Width(204).Padding(8).Gap(6).Label(tr.GallerySortBtn)
+		a.styleAcrylicPopover(panel, RadiusModal)
+
+		myui.Text(c, tr.GallerySortBtn).Padding(2, 6, 0, 6).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted).NoWrap()
+		myui.Column(c.Key("gpop-sorts")).FillWidth().Gap(1).Children(func() {
+			for _, sm := range gallerySortModes(tr) {
+				sm := sm
+				act := st.Settings.SortMode == sm.mode
+				row := myui.Row(c.Key("gsort-"+strconv.Itoa(int(sm.mode)))).
+					FillWidth().Height(28).Padding(0, 8).Gap(8).AlignItems(myui.Center).
+					Radius(RadiusControl).Cursor(myui.CursorPointer).Label(sm.label)
+				if act {
+					row.Background(ColorActiveNeutralBg)
+				} else if row.Hovered() {
+					row.Background(ColorChromeHoverBg)
+				}
+				fg := ColorTextSecondary
+				weight := 500
+				if act || row.Hovered() {
+					fg = ColorTextPrimary
+				}
+				if act {
+					weight = 600
+				}
+				row.Children(func() {
+					myui.Box(c).Size(12, 12).Center().Shrink(0).Children(func() {
+						if act {
+							myui.Icon(c, IconCheck).Size(11, 11).TextColor(ColorAccentBright)
+						}
+					})
+					myui.Text(c, sm.label).Grow(1).MinWidth(0).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap()
+				})
+				if row.Clicked() {
+					if act {
+						if sm.mode == app.SortByShuffle {
+							a.reshuffleGallery(c)
+						} else {
+							st.SetSort(sm.mode, !st.Settings.SortDesc)
+						}
+					} else {
+						st.SetSort(sm.mode, gallerySortDefaultDesc(sm.mode))
+					}
+					ws.sortPopoverOpen = false
+				}
+			}
+		})
+
+		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+		if st.Settings.SortMode == app.SortByShuffle {
+			reBtn := myui.Row(c.Key("gallery-reshuffle")).
+				FillWidth().Height(28).Padding(0, 8).Gap(6).Center().
+				Radius(RadiusControl).Cursor(myui.CursorPointer).Label(tr.ReshuffleBtn)
+			StyleSubtleBtn(reBtn, RadiusControl, false, reBtn.Hovered())
+			reBtn.Children(func() {
+				myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextPrimary)
+				myui.Text(c, tr.ReshuffleBtn).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+			})
+			if reBtn.Clicked() {
+				a.reshuffleGallery(c)
+				ws.sortPopoverOpen = false
+			}
+		} else {
+			myui.Text(c, tr.GalleryOrderHeading).Padding(0, 6).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted).NoWrap()
+			ordTrack := myui.Row(c.Key("gpop-order-track")).
+				FillWidth().Height(28).Padding(2).Gap(2).AlignItems(myui.Center).
+				Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
+			ordTrack.Children(func() {
+				ascAct := !st.Settings.SortDesc
+				ascBtn := myui.Box(c.Key("gallery-sort-asc")).Grow(1).Basis(0).Height(22).Center().
+					Radius(RadiusSubControl).Cursor(myui.CursorPointer).Label(tr.SortAsc)
+				if ascAct {
+					ascBtn.Background(ColorSegmentedThumbBg)
+				} else if ascBtn.Hovered() {
+					ascBtn.Background(ColorChromeHoverBg)
+				}
+				ascBtn.Children(func() {
+					fg := ColorTextMuted
+					if ascAct || ascBtn.Hovered() {
+						fg = ColorTextPrimary
+					}
+					myui.Text(c, tr.SortAsc+" ↑").FontSize(11.5).FontWeight(500).TextColor(fg).NoWrap()
+				})
+				if ascBtn.Clicked() {
+					st.SetSort(st.Settings.SortMode, false)
+				}
+
+				descAct := st.Settings.SortDesc
+				descBtn := myui.Box(c.Key("gallery-sort-desc")).Grow(1).Basis(0).Height(22).Center().
+					Radius(RadiusSubControl).Cursor(myui.CursorPointer).Label(tr.SortDesc)
+				if descAct {
+					descBtn.Background(ColorSegmentedThumbBg)
+				} else if descBtn.Hovered() {
+					descBtn.Background(ColorChromeHoverBg)
+				}
+				descBtn.Children(func() {
+					fg := ColorTextMuted
+					if descAct || descBtn.Hovered() {
+						fg = ColorTextPrimary
+					}
+					myui.Text(c, tr.SortDesc+" ↓").FontSize(11.5).FontWeight(500).TextColor(fg).NoWrap()
+				})
+				if descBtn.Clicked() {
+					st.SetSort(st.Settings.SortMode, true)
+				}
+			})
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -708,7 +820,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 
 	galleryModalBlocked := a.confirmDeleteOpen || a.confirmStripMetaOpen || a.renameOpen || a.archivePwdOpen ||
 		a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.savePrompt != savePromptNone ||
-		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || a.triageModalOpen() || a.batchModalOpen()
+		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || a.batchModalOpen()
 	if !galleryModalBlocked && !c.FocusTakesText() && len(matches) > 0 {
 		if c.Shortcut(myui.Cmd, myui.KeyA) || (myui.Cmd != myui.Ctrl && c.Shortcut(myui.Ctrl, myui.KeyA)) {
 			a.gallerySelectAll(matches)
@@ -742,23 +854,6 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 			setPage(a.galleryPage + 1)
 		case c.Shortcut(0, myui.KeyPageUp):
 			setPage(a.galleryPage - 1)
-		}
-		if !c.ShortcutRepeated() {
-			for rating := 0; rating <= 5; rating++ {
-				k := myui.Key0 + myui.Key(rating)
-				if c.Shortcut(0, k) || c.Shortcut(myui.Cmd, k) || (myui.Cmd != myui.Ctrl && c.Shortcut(myui.Ctrl, k)) {
-					a.applyCullingRating(c, a.galleryCullingTargets(matches), rating)
-					break
-				}
-			}
-			switch {
-			case c.Shortcut(0, myui.KeyP) || a.matchShortcut(c, app.ShortcutCullPick, false):
-				a.applyCullingFlag(c, a.galleryCullingTargets(matches), app.MarkPick)
-			case c.Shortcut(0, myui.KeyX) || a.matchShortcut(c, app.ShortcutCullReject, false):
-				a.applyCullingFlag(c, a.galleryCullingTargets(matches), app.MarkReject)
-			case c.Shortcut(0, myui.KeyU) || a.matchShortcut(c, app.ShortcutCullClear, false):
-				a.clearCullingOnPaths(c, a.galleryCullingTargets(matches))
-			}
 		}
 	}
 
@@ -828,7 +923,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		rowStride := cardH + gap
 
 		scrollKey := fmt.Sprintf("gallery-scroll-%d-%d", a.galleryPage, a.galleryScrollGen)
-		viewH := max(winH-topBarHeight-galleryToolbarHeight, 240)
+		viewH := max(winH-topBarHeight, 240)
 
 		totalRows := (len(visible) + cols - 1) / cols
 		if a.galleryScrollNeed && totalRows > 0 {
@@ -854,8 +949,6 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		}
 
 		myui.Column(c.Key("gallery-body")).Fill().Children(func() {
-			a.buildGalleryToolbar(c, tr, winW, padX, matches)
-
 			scrollBox := myui.Scroll(c.Key(scrollKey)).FillWidth().Grow(1).Basis(0).MinHeight(0).Clip().TrackScroll(&a.galleryScroll)
 			if lbH := scrollBox.LayoutBounds().H; lbH > 1 {
 				viewH = lbH
@@ -1016,12 +1109,10 @@ func (a *AppUI) buildGalleryCard(
 	isCurrent := platform.EqualPath(m.Path, curPath)
 	isFocus := absPos == a.gallerySelected
 	isMulti := a.galleryIsSelected(m.Path)
-	cullMark := st.CullingMark(m.Path)
 
 	card := myui.Column(c.Key("gtile-" + strconv.Itoa(m.Index))).
 		Grow(1).Basis(0).MinWidth(0).Height(cardH).Padding(cardPad).Gap(cardGap).
 		Radius(RadiusContainer).Cursor(myui.CursorPointer).
-		Tooltip(fmt.Sprintf("#%d · %s", m.Index+1, m.Name)).
 		Label(m.Name)
 	hov := card.Hovered()
 	switch {
@@ -1033,9 +1124,6 @@ func (a *AppUI) buildGalleryCard(
 		card.Background(ColorSurfaceCardHover).Border(1, ColorControlHoverBorder)
 	default:
 		card.Background(ColorSettingsCardBg).Border(1, ColorSettingsCardBorder)
-	}
-	if cullMark.Flag == app.MarkReject && !isMulti && !isFocus && !hov {
-		card.Opacity(0.62)
 	}
 
 	if isFocus && a.galleryScrollNeed {
@@ -1075,34 +1163,6 @@ func (a *AppUI) buildGalleryCard(
 				Grow(1).MinWidth(0).FontSize(11).TextColor(ColorTextPrimary).
 				SingleLine().TruncateMiddle()
 		})
-		if cullMark.Flag == app.MarkPick {
-			myui.Box(c.Key("gcull-flag-"+strconv.Itoa(m.Index))).
-				Absolute().Top(cardPad+5).Left(cardPad+5).Size(17, 17).
-				Radius(5).Background(colorCullPickBg).Border(1, myui.RGBA(255, 255, 255, 0.35)).
-				Center().PassThrough().
-				Children(func() {
-					myui.Icon(c, IconCheck).Size(10, 10).TextColor(myui.Hex("#FFFFFF"))
-				})
-		} else if cullMark.Flag == app.MarkReject {
-			myui.Box(c.Key("gcull-flag-"+strconv.Itoa(m.Index))).
-				Absolute().Top(cardPad+5).Left(cardPad+5).Size(17, 17).
-				Radius(5).Background(colorCullRejectBg).Border(1, myui.RGBA(255, 255, 255, 0.35)).
-				Center().PassThrough().
-				Children(func() {
-					myui.Icon(c, IconWinClose).Size(9, 9).TextColor(myui.Hex("#FFFFFF"))
-				})
-		}
-		if cullMark.Rating > 0 {
-			myui.Box(c.Key("gcull-star-"+strconv.Itoa(m.Index))).
-				Absolute().Bottom(cardPad+cardLabelH+cardGap+4).Left(cardPad+5).
-				Height(16).Padding(0, 5).Radius(4).
-				Background(colorCullPillBg).Border(1, myui.RGBA(255, 255, 255, 0.14)).
-				Center().PassThrough().
-				Children(func() {
-					myui.Text(c, "★"+strconv.Itoa(int(cullMark.Rating))).
-						FontSize(9.5).Font(FontMono).FontWeight(700).TextColor(colorCullStarFg).NoWrap()
-				})
-		}
 		if isMulti {
 			myui.Box(c.Key("gsel-badge-"+strconv.Itoa(m.Index))).
 				Absolute().Top(cardPad+5).Right(cardPad+5).Size(18, 18).
@@ -1124,180 +1184,6 @@ func (a *AppUI) buildGalleryCard(
 		panel.Width(232).Padding(ctxMenuPanelPad).Gap(1)
 		a.styleAcrylicPopover(panel, ctxMenuPanelRadius)
 		a.buildItemQuickMenu(c, gMenu, m.Path, true)
-	})
-}
-
-func (a *AppUI) buildGalleryCullingFilterSegment(c *myui.Context, tr *i18n.Strings, picks, rated int) {
-	st := a.State
-	curKind := st.Playlist.FilterKind()
-	track := myui.Row(c.Key("gtool-cull-filter-track")).
-		Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
-		Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
-	track.Children(func() {
-		opts := []struct {
-			kind  app.FilterKind
-			key   string
-			label string
-			count int
-			dot   myui.Color
-		}{
-			{app.FilterPicked, "gtool-filter-picked", tr.FilterPicked, picks, colorCullPickDot},
-			{app.FilterRated, "gtool-filter-rated", tr.FilterRated, rated, colorCullStarFg},
-		}
-		for _, o := range opts {
-			o := o
-			act := curKind == o.kind
-			btn := myui.Row(c.Key(o.key)).
-				Height(20).Padding(0, 8).Gap(4).AlignItems(myui.Center).Justify(myui.Center).
-				Cursor(myui.CursorPointer).Radius(RadiusSubControl).Label(o.label)
-			if act {
-				btn.Background(ColorSegmentedThumbBg)
-			} else if btn.Hovered() {
-				btn.Background(ColorChromeHoverBg)
-			}
-			fg := ColorTextMuted
-			weight := 500
-			if act || btn.Hovered() {
-				fg = ColorTextPrimary
-			}
-			if act {
-				weight = 600
-			}
-			btn.Children(func() {
-				myui.Box(c).Size(5.5, 5.5).Radius(3).Background(o.dot).Shrink(0)
-				txt := o.label
-				if o.count > 0 {
-					txt = fmt.Sprintf("%s %d", o.label, o.count)
-				}
-				myui.Text(c, txt).FontSize(11).FontWeight(weight).TextColor(fg).NoWrap()
-			})
-			if btn.Clicked() {
-				if act {
-					a.setGalleryFilterKind(app.FilterAll)
-				} else {
-					a.setGalleryFilterKind(o.kind)
-				}
-			}
-		}
-	})
-}
-
-// buildGalleryToolbar renders the slim Light Table toolbar: filter capsule (narrow windows),
-// culling filter capsules (Picked / Rated), one-click Picked -> Triage/Batch actions,
-// compact · standard · large density segmented control, and selection summary / select-all
-// (kept left-aligned so upper-right HUD toasts never occlude interactive controls).
-func (a *AppUI) buildGalleryToolbar(c *myui.Context, tr *i18n.Strings, winW, padX float32, matches []app.FilterMatch) {
-	st := a.State
-	selCount := a.gallerySelectedCount()
-	picks, _, rated := st.CullingCounts()
-	bar := myui.Row(c.Key("gallery-toolbar")).
-		FillWidth().Height(galleryToolbarHeight).Padding(6, padX, 4, padX).Gap(8).
-		AlignItems(myui.Center).Shrink(0)
-	bar.Children(func() {
-		if winW < galleryFilterInTopBarMinW {
-			a.buildGalleryFilterSegment(c, tr, "gtool")
-		}
-		a.buildGalleryCullingFilterSegment(c, tr, picks, rated)
-		a.buildGalleryDensitySegment(c)
-		if picks > 0 {
-			if !st.Playlist.IsArchive() {
-				if galleryToolbarBtn(c, "gallery-triage-picks", fmt.Sprintf("%s (%d)", tr.GalleryTriagePicksBtn, picks), "M").Clicked() {
-					a.openTriageModalForPaths(st.PickedPaths())
-				}
-			}
-			if galleryToolbarBtn(c, "gallery-select-picks", tr.GallerySelectPicksBtn, "").Clicked() {
-				a.gallerySelectPaths(st.PickedPaths())
-			}
-		}
-		if selCount > 0 {
-			myui.Text(c.Key("gallery-sel-count"), fmt.Sprintf(tr.GallerySelectedFmt, selCount)).
-				FontSize(11.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-		}
-		if len(matches) > 0 && selCount < len(matches) {
-			if galleryToolbarBtn(c, "gallery-select-all", tr.GallerySelectAll, cmdKeySymbol()+"A").Clicked() {
-				a.gallerySelectAll(matches)
-			}
-		}
-		if selCount > 0 {
-			if galleryToolbarBtn(c, "gallery-clear-sel", tr.GalleryClearSelection, "").Clicked() {
-				a.galleryClearSelection()
-			}
-		}
-		myui.Spacer(c)
-		if winW >= gallerySortTrackMinW && winW < gallerySortTopBarMinW {
-			a.buildGallerySortControls(c, winW, tr, true)
-		}
-	})
-}
-
-func galleryToolbarBtn(c *myui.Context, key, label, tip string) myui.Element {
-	btn := myui.Box(c.Key(key)).Height(24).Padding(0, 9).Center().Shrink(0).
-		Cursor(myui.CursorPointer).Label(label)
-	if tip != "" {
-		btn.Tooltip(label + " (" + tip + ")")
-	}
-	hov := btn.Hovered()
-	StyleSubtleBtn(btn, RadiusControl, false, hov)
-	fg := ColorTextSecondary
-	if hov {
-		fg = ColorTextPrimary
-	}
-	btn.Children(func() {
-		myui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(fg).NoWrap()
-	})
-	return btn
-}
-
-// buildGalleryDensitySegment renders three glyph buttons (dense grid / standard / large tiles).
-func (a *AppUI) buildGalleryDensitySegment(c *myui.Context) {
-	cur := a.w2b().density
-	densityTip := "Ctrl + Wheel"
-	if ActiveLook() == LookMacOS {
-		densityTip = "⌘ + Scroll"
-	}
-	track := myui.Row(c.Key("gallery-density-track")).
-		Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
-		Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder).
-		Tooltip(densityTip)
-	track.Children(func() {
-		for d := galleryDensityCompact; d <= galleryDensityLarge; d++ {
-			d := d
-			act := cur == d
-			px := int(galleryDensityTileW[d])
-			btn := myui.Box(c.Key("gallery-density-"+strconv.Itoa(int(d)))).
-				Size(26, 20).Center().Radius(RadiusSubControl).Cursor(myui.CursorPointer).
-				Label(strconv.Itoa(px) + " px")
-			hov := btn.Hovered()
-			if act {
-				btn.Background(ColorSegmentedThumbBg)
-			} else if hov {
-				btn.Background(ColorChromeHoverBg)
-			}
-			col := ColorTextMuted
-			if act || hov {
-				col = ColorTextPrimary
-			}
-			n := 3 - int(d) // 3×3, 2×2, 1×1 glyph
-			btn.Draw(func(p *myui.Painter, r myui.Rect) {
-				const glyph = float32(11)
-				gx := r.X + (r.W-glyph)*0.5
-				gy := r.Y + (r.H-glyph)*0.5
-				g := float32(1.5)
-				cell := (glyph - g*float32(n-1)) / float32(n)
-				for yy := 0; yy < n; yy++ {
-					for xx := 0; xx < n; xx++ {
-						p.Fill(myui.Rect{
-							X: gx + float32(xx)*(cell+g),
-							Y: gy + float32(yy)*(cell+g),
-							W: cell, H: cell,
-						}, col, min(cell*0.3, 1.5))
-					}
-				}
-			})
-			if btn.Clicked() {
-				a.setGalleryDensity(d)
-			}
-		}
 	})
 }
 
@@ -1472,18 +1358,6 @@ func (a *AppUI) buildGalleryBatchBar(c *myui.Context, tr *i18n.Strings, winW, bo
 					a.compareGallerySelection(paths)
 					return
 				}
-			} else if len(paths) >= 3 && len(paths) <= 4 {
-				if galleryBatchBtn(c, "gbatch-compare-quad", iconQuadGrid, tr.GalleryBatchCompareQuad, showLabels, false).Clicked() {
-					if a.compareGalleryQuad(paths) {
-						c.Toast(tr.ToastCompareQuadEntered)
-					}
-					return
-				}
-			}
-			if !readOnly {
-				if galleryBatchBtn(c, "gbatch-triage", IconFolder, tr.TriageTitle, showLabels, false).Clicked() {
-					a.openTriageModalForPaths(paths)
-				}
 			}
 			if galleryBatchBtn(c, "gbatch-convert", IconSave, tr.GalleryBatchConvert, showLabels, false).Clicked() {
 				a.openBatchConvert(paths)
@@ -1549,21 +1423,6 @@ func (a *AppUI) compareGallerySelection(paths []string) bool {
 	return st.EnterCompareWith(paths[1])
 }
 
-// compareGalleryQuad opens 3 or 4 selected images directly in 2×2 Quad Compare mode.
-func (a *AppUI) compareGalleryQuad(paths []string) bool {
-	st := a.State
-	if len(paths) < 3 || len(paths) > 4 {
-		return false
-	}
-	idx := st.Playlist.IndexOf(paths[0])
-	if idx >= 0 {
-		st.JumpTo(idx)
-	}
-	a.galleryClearSelection()
-	st.GalleryOpen = false
-	return st.EnterCompareQuad(paths)
-}
-
 // ---------------------------------------------------------------------------
 // Per-item quick context menu (gallery tiles & filmstrip thumbnails)
 // ---------------------------------------------------------------------------
@@ -1577,7 +1436,7 @@ func (a *AppUI) itemQuickTargets(path string) []string {
 }
 
 // buildItemQuickMenu fills a right-click menu for a single gallery / filmstrip item:
-// Open · Compare with current · Copy file · Quick triage · Rename · Show in Explorer · Move to Recycle Bin.
+// Open · Compare with current · Copy file · Rename · Show in Explorer · Move to Recycle Bin.
 func (a *AppUI) buildItemQuickMenu(c *myui.Context, menu myui.MenuParts, path string, inGallery bool) {
 	st := a.State
 	tr := a.tr()
@@ -1596,12 +1455,9 @@ func (a *AppUI) buildItemQuickMenu(c *myui.Context, menu myui.MenuParts, path st
 		if ctxMenuItem(c, menu.Item(), IconCompare, tr.MenuCompareWithCur, "", false, false).Clicked() {
 			a.galleryClearSelection()
 			st.GalleryOpen = false
-			if st.EnterCompareWith(path) {
-				c.Toast(tr.ToastCompareEntered)
-			}
+			st.EnterCompareWith(path)
 		}
 	}
-	a.buildCullingSubmenu(c, menu, a.itemQuickTargets(path))
 	ctxMenuSep(c)
 	if !virtual {
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyFile, "", false, false).Clicked() {
@@ -1611,7 +1467,7 @@ func (a *AppUI) buildItemQuickMenu(c *myui.Context, menu myui.MenuParts, path st
 					a.toastError(c, tr.ToastCopyFailed+err.Error())
 				} else {
 					st.MarkClipboardNonSensitive()
-					c.Toast(tr.ToastCopyFileClip)
+					a.notify(c, tr.ToastCopyFileClip)
 				}
 			} else {
 				if idx >= 0 && !isCurrent {
@@ -1622,9 +1478,6 @@ func (a *AppUI) buildItemQuickMenu(c *myui.Context, menu myui.MenuParts, path st
 		}
 	}
 	if !virtual {
-		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuQuickTriage, a.scLabel(app.ShortcutQuickTriage), false, false).Clicked() {
-			a.openTriageModalForPaths(a.itemQuickTargets(path))
-		}
 		if ctxMenuItem(c, menu.Item(), IconEditPen, tr.MenuRenameFile, a.scLabel(app.ShortcutRenameFile), false, false).Clicked() {
 			if targets := a.itemQuickTargets(path); len(targets) >= 2 {
 				a.openBatchRename(targets)

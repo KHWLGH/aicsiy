@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -203,40 +204,67 @@ func TestWave2BPixelInspectorLoupeCopyAndRuler(t *testing.T) {
 	iw, ih := uiApp.displayedBaseSize(float32(asset.Width), float32(asset.Height))
 	disp := st.Viewport.DisplayRect(st.StageW, st.StageH, iw, ih, st.ActiveInsets())
 
-	// 3. Hover left half (pure red-ish) -> verify full-res pixel & 9x9 patch center
+	// 3. Hover left half (pure red-ish) -> verify full-res pixel & 11x11 patch center
 	leftX := disp.X + disp.W*0.25
 	midY := disp.Y + disp.H*0.50
 	tt.Move(leftX, midY)
 	tt.Frame()
 	if !uiApp.pixelInsp.hoverValid || !uiApp.pixelInsp.patchValid {
-		t.Fatal("expected Pixel Inspector hover & 9x9 patch valid over left half")
+		t.Fatal("expected Pixel Inspector hover & 11x11 patch valid over left half")
 	}
 	if uiApp.pixelInsp.r8 != 210 || uiApp.pixelInsp.g8 != 45 || uiApp.pixelInsp.b8 != 60 || uiApp.pixelInsp.a8 != 255 {
 		t.Fatalf("expected full-res pixel (210,45,60,255), got (%d,%d,%d,%d)",
 			uiApp.pixelInsp.r8, uiApp.pixelInsp.g8, uiApp.pixelInsp.b8, uiApp.pixelInsp.a8)
 	}
-	if center := uiApp.pixelInsp.patch[40]; center.R != 210 || center.G != 45 || center.B != 60 {
-		t.Fatalf("expected 9x9 patch center (210,45,60), got %+v", center)
+	if center := uiApp.pixelInsp.patch[60]; center.R != 210 || center.G != 45 || center.B != 60 {
+		t.Fatalf("expected 11x11 patch center (210,45,60), got %+v", center)
 	}
 
-	// 4. Right-click cycles HEX -> RGB -> HSL -> HEX without opening context menu
+	// 4. Clickable HEX | RGB | HSL switcher in top-center pill changes format silently (zero toasts)
 	if uiApp.pixelInsp.copyFormat != PixelCopyHEX {
 		t.Fatalf("expected initial copy format HEX, got %v", uiApp.pixelInsp.copyFormat)
 	}
-	tt.RightClickAt(leftX, midY)
-	tt.Frame()
-	if uiApp.pixelInsp.copyFormat != PixelCopyRGB || uiApp.ctxMenuOpen {
-		t.Fatalf("expected right-click to switch to RGB without opening ctx menu: fmt=%v ctxOpen=%v", uiApp.pixelInsp.copyFormat, uiApp.ctxMenuOpen)
+	if err := tt.Click("RGB"); err != nil {
+		t.Fatalf("click RGB pill button: %v", err)
 	}
-	tt.RightClickAt(leftX, midY)
+	tt.Frame()
+	if uiApp.pixelInsp.copyFormat != PixelCopyRGB {
+		t.Fatalf("expected RGB after clicking RGB pill button, got %v", uiApp.pixelInsp.copyFormat)
+	}
+	if err := tt.Click("HSL"); err != nil {
+		t.Fatalf("click HSL pill button: %v", err)
+	}
 	tt.Frame()
 	if uiApp.pixelInsp.copyFormat != PixelCopyHSL {
-		t.Fatalf("expected second right-click to switch to HSL, got %v", uiApp.pixelInsp.copyFormat)
+		t.Fatalf("expected HSL after clicking HSL pill button, got %v", uiApp.pixelInsp.copyFormat)
 	}
-	tt.RightClickAt(leftX, midY)
+	if err := tt.Click("HEX"); err != nil {
+		t.Fatalf("click HEX pill button: %v", err)
+	}
 	tt.Frame()
 	if uiApp.pixelInsp.copyFormat != PixelCopyHEX {
-		t.Fatalf("expected third right-click to wrap back to HEX, got %v", uiApp.pixelInsp.copyFormat)
+		t.Fatalf("expected HEX after clicking HEX pill button, got %v", uiApp.pixelInsp.copyFormat)
+	}
+	if tt.HasText(fmt.Sprintf(uiApp.tr().ToastCopiedFmt, "#D22D3C")) {
+		t.Fatal("format switches must not emit toasts")
+	}
+
+	// 4b. Arrow-key 1px / 10px nudge + Enter copies color value
+	x0, y0 := uiApp.pixelInsp.imgX, uiApp.pixelInsp.imgY
+	tt.Key(0, myui.KeyRight)
+	tt.Frame()
+	if uiApp.pixelInsp.imgX != x0+1 || uiApp.pixelInsp.imgY != y0 {
+		t.Fatalf("expected 1px right nudge (%d,%d) -> (%d,%d), got (%d,%d)", x0, y0, x0+1, y0, uiApp.pixelInsp.imgX, uiApp.pixelInsp.imgY)
+	}
+	tt.Key(myui.Shift, myui.KeyDown)
+	tt.Frame()
+	if uiApp.pixelInsp.imgX != x0+1 || uiApp.pixelInsp.imgY != y0+10 {
+		t.Fatalf("expected 10px down nudge -> (%d,%d), got (%d,%d)", x0+1, y0+10, uiApp.pixelInsp.imgX, uiApp.pixelInsp.imgY)
+	}
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if !tt.HasText(fmt.Sprintf(uiApp.tr().ToastCopiedFmt, "#D22D3C")) {
+		t.Fatalf("expected Enter in Eyedropper to copy #D22D3C toast; texts=%v", tt.Texts())
 	}
 
 	// Format helpers verify HEX, RGB, HSL, and alpha
@@ -253,7 +281,24 @@ func TestWave2BPixelInspectorLoupeCopyAndRuler(t *testing.T) {
 		t.Fatalf("HSL format mismatch: got %q", got)
 	}
 
-	// 5. Drag-to-measure ruler across image
+	// 5. Switch to dedicated Ruler tool via top-center pill, test drag, snap helper, endpoint drag, badge copy, and clear
+	if err := tt.Click(uiApp.tr().PixelToolRuler); err != nil {
+		t.Fatalf("click Ruler tool button: %v", err)
+	}
+	tt.Frame()
+	if uiApp.pixelInsp.tool != PixelToolRuler {
+		t.Fatalf("expected PixelToolRuler active, got %v", uiApp.pixelInsp.tool)
+	}
+	if sx, sy := snapRulerPoint(100, 100, 200, 108, 400, 300); sx != 200 || sy != 100 {
+		t.Fatalf("snapRulerPoint horizontal expected (200,100), got (%d,%d)", sx, sy)
+	}
+	if sx, sy := snapRulerPoint(100, 100, 106, 220, 400, 300); sx != 100 || sy != 220 {
+		t.Fatalf("snapRulerPoint vertical expected (100,220), got (%d,%d)", sx, sy)
+	}
+	if sx, sy := snapRulerPoint(100, 100, 198, 204, 400, 300); sx != 201 || sy != 201 {
+		t.Fatalf("snapRulerPoint +45deg expected (201,201), got (%d,%d)", sx, sy)
+	}
+
 	rightX := disp.X + disp.W*0.75
 	tt.Press(leftX, midY)
 	tt.Move(rightX, midY+40)
@@ -269,6 +314,67 @@ func TestWave2BPixelInspectorLoupeCopyAndRuler(t *testing.T) {
 	rw, rh, dist, ang := pixelRulerMetrics(uiApp.pixelInsp.startImgX, uiApp.pixelInsp.startImgY, uiApp.pixelInsp.endImgX, uiApp.pixelInsp.endImgY)
 	if rw < 150 || rh < 5 || dist < 150 || math.IsNaN(ang) {
 		t.Fatalf("unexpected ruler metrics: w=%d h=%d dist=%.1f ang=%.1f", rw, rh, dist, ang)
+	}
+
+	// Drag end handle downward
+	topClip := topBarHeight
+	_, _, ex0, ey0 := uiApp.rulerEndpointsOverlay(disp, topClip)
+	prevEndY := uiApp.pixelInsp.endImgY
+	tt.Press(ex0, ey0+topClip)
+	tt.Move(ex0, ey0+topClip+30)
+	tt.Release(ex0, ey0+topClip+30)
+	tt.Frame()
+	if uiApp.pixelInsp.endImgY <= prevEndY {
+		t.Fatalf("expected dragging end handle to move endImgY down: %d -> %d", prevEndY, uiApp.pixelInsp.endImgY)
+	}
+
+	// Click measurement pill copies formatted measurement
+	pr := uiApp.pixelInsp.rulerPillRect
+	if pr.W <= 0 || pr.H <= 0 {
+		t.Fatalf("expected rulerPillRect populated, got %+v", pr)
+	}
+	wantRulerCopy := formatPixelRulerCopy(uiApp.pixelInsp.startImgX, uiApp.pixelInsp.startImgY, uiApp.pixelInsp.endImgX, uiApp.pixelInsp.endImgY)
+	tt.ClickAt(pr.X+pr.W*0.5, pr.Y+topClip+pr.H*0.5)
+	tt.Frame()
+	if !tt.HasText(fmt.Sprintf(uiApp.tr().ToastCopiedFmt, wantRulerCopy)) {
+		t.Fatalf("expected clicking ruler pill to copy %q; texts=%v", wantRulerCopy, tt.Texts())
+	}
+
+	// Clear button removes measurement
+	if err := tt.Click(uiApp.tr().RulerClearBtn); err != nil {
+		t.Fatalf("click ruler Clear button: %v", err)
+	}
+	tt.Frame()
+	if uiApp.pixelInsp.rulerActive {
+		t.Fatal("expected Clear button to clear rulerActive")
+	}
+
+	// Draw again and clear via Backspace
+	tt.Press(leftX, midY)
+	tt.Move(rightX, midY+20)
+	tt.Release(rightX, midY+20)
+	tt.Frame()
+	if !uiApp.pixelInsp.rulerActive {
+		t.Fatal("expected second drag to reactivate ruler")
+	}
+	tt.Key(0, myui.KeyBackspace)
+	tt.Frame()
+	if uiApp.pixelInsp.rulerActive {
+		t.Fatal("expected Backspace to clear rulerActive")
+	}
+
+	// Right-click exits Pixel Inspector cleanly without opening context menu
+	tt.RightClickAt(leftX, midY)
+	tt.Frame()
+	if uiApp.pixelInsp.active || uiApp.ctxMenuOpen {
+		t.Fatalf("expected right-click to exit Pixel Inspector without opening ctx menu: active=%v ctxOpen=%v", uiApp.pixelInsp.active, uiApp.ctxMenuOpen)
+	}
+
+	// Re-open with Shift+I for step 7 Escape verification
+	tt.Key(myui.Shift, myui.KeyI)
+	tt.Frame()
+	if !uiApp.pixelInsp.active {
+		t.Fatal("expected Shift+I to reactivate Pixel Inspector")
 	}
 
 	// 6. HDR linear image nits estimation
@@ -298,6 +404,139 @@ func TestWave2BPixelInspectorLoupeCopyAndRuler(t *testing.T) {
 	tt.Frame()
 	if !uiApp.pixelInsp.active {
 		t.Fatal("expected top-bar Pixel Inspector icon to activate loupe")
+	}
+}
+
+func TestPixelInspectorPerformanceFastPathsAndLoupeBitmap(t *testing.T) {
+	// 1. Direct fast paths in readImagePixelFast
+	ycbcr := image.NewYCbCr(image.Rect(0, 0, 4, 4), image.YCbCrSubsampleRatio444)
+	yy, cb, cr := color.RGBToYCbCr(200, 100, 50)
+	ycbcr.Y[0], ycbcr.Cb[0], ycbcr.Cr[0] = yy, cb, cr
+	wantR, wantG, wantB := color.YCbCrToRGB(yy, cb, cr)
+	if got, hdr, _ := readImagePixelFast(ycbcr, 0, 0); hdr || got.R != wantR || got.G != wantG || got.B != wantB || got.A != 255 {
+		t.Fatalf("YCbCr fast path mismatch: got=%+v want=(%d,%d,%d,255)", got, wantR, wantG, wantB)
+	}
+
+	nrgba64 := image.NewNRGBA64(image.Rect(0, 0, 4, 4))
+	nrgba64.SetNRGBA64(1, 2, color.NRGBA64{R: 0xAB12, G: 0x34CD, B: 0xEF56, A: 0xC078})
+	if got, _, _ := readImagePixelFast(nrgba64, 1, 2); got != (color.NRGBA{R: 0xAB, G: 0x34, B: 0xEF, A: 0xC0}) {
+		t.Fatalf("NRGBA64 fast path mismatch: got=%+v", got)
+	}
+
+	rgba64 := image.NewRGBA64(image.Rect(0, 0, 4, 4))
+	rgba64.SetRGBA64(0, 0, color.RGBA64{R: 0x8000, G: 0x4000, B: 0x2000, A: 0xFFFF})
+	if got, _, _ := readImagePixelFast(rgba64, 0, 0); got != (color.NRGBA{R: 0x80, G: 0x40, B: 0x20, A: 0xFF}) {
+		t.Fatalf("RGBA64 opaque fast path mismatch: got=%+v", got)
+	}
+	rgba64.SetRGBA64(2, 1, color.RGBA64{R: 0x4000, G: 0x2000, B: 0x0000, A: 0x8000})
+	if got, _, _ := readImagePixelFast(rgba64, 2, 1); got.R < 0x7E || got.R > 0x81 || got.G < 0x3E || got.G > 0x41 || got.B != 0 || got.A != 0x80 {
+		t.Fatalf("RGBA64 translucent fast path mismatch: got=%+v", got)
+	}
+
+	gray16 := image.NewGray16(image.Rect(0, 0, 4, 4))
+	gray16.SetGray16(3, 3, color.Gray16{Y: 0xD244})
+	if got, _, _ := readImagePixelFast(gray16, 3, 3); got != (color.NRGBA{R: 0xD2, G: 0xD2, B: 0xD2, A: 0xFF}) {
+		t.Fatalf("Gray16 fast path mismatch: got=%+v", got)
+	}
+
+	pal := image.NewPaletted(image.Rect(0, 0, 4, 4), color.Palette{
+		color.NRGBA{R: 12, G: 34, B: 56, A: 255},
+		color.NRGBA{R: 220, G: 110, B: 40, A: 180},
+	})
+	pal.SetColorIndex(1, 0, 1)
+	if got, _, _ := readImagePixelFast(pal, 1, 0); got != (color.NRGBA{R: 220, G: 110, B: 40, A: 180}) {
+		t.Fatalf("Paletted fast path mismatch: got=%+v", got)
+	}
+
+	// 2. Reusable 176x176 circular-masked loupe bitmap + same-pixel cache + Escape disposal
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "loupe_perf.png")
+	writeTestPNG(t, imgPath, 100, 60, color.RGBA{R: 40, G: 160, B: 220, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		uiApp.disposeLoupeBitmap()
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+	tt.Key(myui.Shift, myui.KeyI)
+	tt.Frame()
+	if !uiApp.pixelInsp.active {
+		t.Fatal("expected Pixel Inspector active")
+	}
+
+	_, asset, _ := st.CurrentAsset()
+	iw, ih := uiApp.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+	disp := st.Viewport.DisplayRect(st.StageW, st.StageH, iw, ih, st.ActiveInsets())
+	mx := disp.X + disp.W*0.50
+	my := disp.Y + disp.H*0.50
+	tt.Move(mx, my)
+	tt.Frame()
+
+	pi := &uiApp.pixelInsp
+	if pi.loupeBmp == nil || pi.loupeRGBA == nil {
+		t.Fatal("expected reusable loupeBmp & loupeRGBA created on Eyedropper hover")
+	}
+	b := pi.loupeRGBA.Bounds()
+	if b.Dx() != loupeTexSize || b.Dy() != loupeTexSize {
+		t.Fatalf("expected loupe texture %dx%d, got %dx%d", loupeTexSize, loupeTexSize, b.Dx(), b.Dy())
+	}
+	center := pi.loupeRGBA.RGBAAt(loupeTexSize/2, loupeTexSize/2)
+	corner := pi.loupeRGBA.RGBAAt(0, 0)
+	if center.A != 255 || corner.A != 0 {
+		t.Fatalf("expected opaque center (A=255) and transparent corner (A=0), got center=%+v corner=%+v", center, corner)
+	}
+	if pi.loupeDirty {
+		t.Fatal("expected loupeDirty=false after rebuild")
+	}
+
+	// 3. Moving sub-pixel within the same image pixel updates cursorX/Y without dirtying loupe texture
+	prevImgX, prevImgY := pi.imgX, pi.imgY
+	prevCursorX := pi.cursorX
+	if !uiApp.sampleFullResPixel(asset, disp, mx+0.5, my+0.5) {
+		t.Fatal("expected same-pixel sampleFullResPixel to succeed")
+	}
+	if pi.imgX != prevImgX || pi.imgY != prevImgY {
+		t.Fatalf("expected sub-pixel move to stay on (%d,%d), got (%d,%d)", prevImgX, prevImgY, pi.imgX, pi.imgY)
+	}
+	if pi.cursorX == prevCursorX {
+		t.Fatal("expected sub-pixel move to update cursorX")
+	}
+	if pi.loupeDirty {
+		t.Fatal("expected same-pixel move NOT to mark loupeDirty=true")
+	}
+
+	// 4. Cross-pixel sample marks loupeDirty=true, cleared after tt.Frame(), and tt.Move auto-schedules a frame
+	if !uiApp.sampleFullResPixel(asset, disp, disp.X+disp.W*0.25, my) {
+		t.Fatal("expected cross-pixel sampleFullResPixel to succeed")
+	}
+	if !pi.loupeDirty {
+		t.Fatal("expected cross-pixel sample to mark loupeDirty=true")
+	}
+	tt.Frame()
+	if pi.loupeDirty {
+		t.Fatal("expected loupeDirty cleared after frame rebuild")
+	}
+	prevImgX = pi.imgX
+	tt.Move(disp.X+disp.W*0.75, my) // t.send pumps a frame only when InputPointerMove returns true
+	if pi.imgX == prevImgX || pi.loupeDirty {
+		t.Fatalf("expected tt.Move to auto-schedule frame and update loupe immediately: imgX=%d->%d dirty=%v", prevImgX, pi.imgX, pi.loupeDirty)
+	}
+
+	// 5. Escape disposes loupeBmp cleanly
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if pi.active || pi.loupeBmp != nil || pi.loupeRGBA != nil {
+		t.Fatalf("expected Escape to deactivate and dispose loupe bitmap: active=%v bmp=%v rgba=%v", pi.active, pi.loupeBmp != nil, pi.loupeRGBA != nil)
 	}
 }
 
@@ -965,18 +1204,14 @@ func (h *folderPickerHost) OpenFolderDialog(cb func(dir string)) {
 	}
 }
 
-// TestWave2BSettingsAdditionsPersistence verifies all new Settings Center controls
-// (Map Provider, Quick Triage folders 1..9 add/clear, Slideshow Shuffle & Pure Canvas, Archive Encoding)
+// TestWave2BSettingsAdditionsPersistence verifies remaining Settings Center controls
+// (Map Provider, Slideshow Shuffle & Pure Canvas, Archive Encoding)
 // update State and persist cleanly to settings.json across reload.
 func TestWave2BSettingsAdditionsPersistence(t *testing.T) {
 	cfgDir := t.TempDir()
 	cfgPath := filepath.Join(cfgDir, "settings.json")
-	triageDir1 := filepath.Join(cfgDir, "Favorites")
-	triageDir2 := filepath.Join(cfgDir, "Rejects")
-	_ = os.MkdirAll(triageDir1, 0o755)
-	_ = os.MkdirAll(triageDir2, 0o755)
 
-	host := &folderPickerHost{nextFolder: triageDir1}
+	host := &folderPickerHost{}
 	st := app.NewState(host)
 	st.SettingsPath = cfgPath
 	st.Lang = i18n.LangEN
@@ -1009,32 +1244,13 @@ func TestWave2BSettingsAdditionsPersistence(t *testing.T) {
 			st.Settings.SlideshowShuffle, st.Settings.SlideshowPureCanvas, st.Settings.MapProvider)
 	}
 
-	// 2. General pane: Archive Encoding = shift-jis, Quick Triage add 2 folders & clear 1st
+	// 2. General pane: Archive Encoding = shift-jis
 	st.SettingsCat = app.SettingsGeneral
 	tt.Frame()
 	if err := tt.Click(tr.ArchiveEncShiftJIS); err != nil {
 		t.Fatalf("click Archive Encoding Shift-JIS failed: %v", err)
 	}
-	if err := tt.Click(tr.TriageAssignFolder); err != nil {
-		t.Fatalf("click Triage Assign Folder #1 failed: %v", err)
-	}
-	host.nextFolder = triageDir2
 	tt.Frame()
-	if err := tt.Click(tr.TriageAssignFolder); err != nil {
-		t.Fatalf("click Triage Assign Folder #2 failed: %v", err)
-	}
-	tt.Frame()
-	if len(st.Settings.TriageFolders) != 2 {
-		t.Fatalf("expected 2 triage folders configured, got %v", st.Settings.TriageFolders)
-	}
-	// Clear slot 1 -> only triageDir2 remains
-	if err := tt.Click(tr.TriageClearSlot + " 1"); err != nil {
-		t.Fatalf("click Triage Clear Slot 1 failed: %v", err)
-	}
-	tt.Frame()
-	if len(st.Settings.TriageFolders) != 1 || st.Settings.TriageFolders[0] != triageDir2 {
-		t.Fatalf("expected triage folder [%q] after clearing slot 1, got %v", triageDir2, st.Settings.TriageFolders)
-	}
 
 	// 3. Flush async settings save & reload from disk to prove full persistence
 	app.FlushPendingSettings()
@@ -1047,8 +1263,5 @@ func TestWave2BSettingsAdditionsPersistence(t *testing.T) {
 	}
 	if loaded.ArchiveEncoding != "shift-jis" {
 		t.Fatalf("ArchiveEncoding did not persist: got %q", loaded.ArchiveEncoding)
-	}
-	if len(loaded.TriageFolders) != 1 || loaded.TriageFolders[0] != triageDir2 {
-		t.Fatalf("TriageFolders did not persist: got %v", loaded.TriageFolders)
 	}
 }

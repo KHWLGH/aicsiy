@@ -35,7 +35,7 @@ aicsiy/
 ├── changelog/                 # Per-version & unreleased bilingual release notes (<version>/{en-US,zh-CN}.md)
 ├── cmd/aicsiy/                # Entry point, DLL search-path hardening, sensitive temp cleanup, window lifecycle, CLI fast-open, named-pipe IPC, JumpList & PE .syso resources
 ├── docs/
-│   ├── GUIDE.md               # English user manual, formats, HDR & 82 shortcuts
+│   ├── GUIDE.md               # English user manual, formats, HDR & 85 shortcuts
 │   ├── GUIDE.zh-CN.md         # Simplified Chinese user manual
 │   ├── DEVELOPMENT.md         # English architecture, 6 shaders, hardening, performance & build guide
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
@@ -43,16 +43,16 @@ aicsiy/
 │   ├── PERFORMANCE.zh-CN.md   # Simplified Chinese desktop performance & visual benchmark report
 │   └── screenshots/           # 21 headless Direct3D 11 GPU 1440×900 WebP screenshots
 ├── internal/
-│   ├── app/                   # State machine, async folder playlist (LCMapStringEx), zero-disk culling (culling.go), filter syntax, Dual/2×2 Quad Compare, dir watcher (watcher.go), settings & 82 shortcuts
+│   ├── app/                   # State machine, async folder playlist (LCMapStringEx), filter syntax, Dual Compare, dir watcher (watcher.go), settings & 85 shortcuts
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 2-level nested.go + CJK encoding.go + 7z/NanaZip CLI + AES-256-GCM spill cache)
 │   ├── cache/                 # 192 MiB RingCache (PrimaryFitOnDemand, pinned compare slot & single-active L0), atomic-tick lazy-LRU ThumbStore (ICC synced), Oklab & RGB/Parade histograms
 │   ├── decoder/               # 37-extension router, WIC COM pool, RAW ABI v4 (Windows syscall + Unix purego), UltraHDR/Apple GainMap (gainmap.go), OpenEXR PIZ/B44/DWA, PSD layer fallback, BigTIFF, async raster/SVG tiles & HDR linear mipmaps
 │   ├── editor/                # present/hdr_present/grade Kage shaders (8-band HSL, .cube LUT, Spot Heal, GPU Display ICC 3D LUT), 12-tool Annotate (incl. Spotlight), custom presets, EXIF frames/watermarks, pure-Go VP8/VP8L WebP, lossless JPEG DCT & in-place EXIF editing
 │   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
 │   ├── imgmeta/               # Zero-dependency EXIF, GPS/altitude, IPTC/XMP & RAW embedded preview parser
-│   ├── platform/              # DLL hardening, SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) watchers, LCMapStringEx sort keys, WCS/CoreGraphics/X11·colord ICC, WinRT/Vision/tesseract OCR, CUPS/DE wallpaper, Unix socket IPC, pure-Go QR, Recent, Triage, sensitive temp zero-wipe & official GitHub Releases updater
+│   ├── platform/              # DLL hardening, SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) watchers, LCMapStringEx sort keys, WCS/CoreGraphics/X11·colord ICC, WinRT/Vision/tesseract OCR, CUPS/DE wallpaper, Unix socket IPC, pure-Go QR, Recent, sensitive temp zero-wipe & official GitHub Releases updater
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map, ICC v4 mAB/mBA/mpet (icc_mpe.go) & 33³ tetrahedral 3D LUT
-│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, compareDiff shader, Dual/Quad Compare, Dual-Page reading, Pixel Loupe/Ruler, Culling/Batch/Triage/EXIF/OCR·QR modals, 12-tool Annotate & 6-pane Settings
+│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, single-row Gallery (Filter/Sort popovers), compareDiff shader, Dual Compare, Dual-Page reading, split Eyedropper/Ruler, single-slot quiet HUD notices, Batch/EXIF/OCR·QR modals, 12-tool Annotate & 6-pane Settings
 │   └── wincom/                # Zero-CGO COM vtable helpers & absolute System32 DLL loader (wincom.DLL)
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
 ├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB + 20s revert, macOS Metal & Linux OpenGL 16-bit/FP16 & HW linear sampling, SVG.ImageRegion, DropOnUploadEvictable, IDXGIDevice3::Trim(), embedded DXBC, WM_QUERYENDSESSION graceful shutdown & native-Hz pacing)

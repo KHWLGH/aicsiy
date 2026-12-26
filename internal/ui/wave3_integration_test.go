@@ -571,9 +571,13 @@ func TestWave3IntegrationGalleryTopBarNoOverlapAt1280(t *testing.T) {
 
 	tr := uiApp.tr()
 	editRect, okEdit := tt.Find(tr.Edit)
-	sortRect, okSort := tt.Find(tr.SortByName)
+	sortLbl := gallerySortLabel(tr, st.Settings.SortMode) + " ↑"
+	if st.Settings.SortDesc {
+		sortLbl = gallerySortLabel(tr, st.Settings.SortMode) + " ↓"
+	}
+	sortRect, okSort := tt.Find(sortLbl)
 	if !okEdit || !okSort {
-		t.Fatalf("expected both Edit tab (%v) and Name sort (%v) visible at 1280x800", okEdit, okSort)
+		t.Fatalf("expected both Edit tab (%v) and Sort button %q (%v) visible at 1280x800", okEdit, sortLbl, okSort)
 	}
 	overlapX := editRect.X < sortRect.X+sortRect.W && sortRect.X < editRect.X+editRect.W
 	overlapY := editRect.Y < sortRect.Y+sortRect.H && sortRect.Y < editRect.Y+editRect.H

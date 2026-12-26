@@ -285,13 +285,8 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-pin", title: tr.CmdTogglePin, shortcut: a.scLabel(app.ShortcutPin),
 			keywords: "pin always on top float 置顶 悬浮",
-			run: func(c *myui.Context) {
+			run: func(_ *myui.Context) {
 				st.TogglePin()
-				if st.Pinned {
-					c.Toast(tr.ToastPinned)
-				} else {
-					c.Toast(tr.ToastUnpinned)
-				}
 			},
 		},
 		{
@@ -331,7 +326,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-fit-width", title: tr.MenuFitWidth, shortcut: a.scLabel(app.ShortcutFitWidth),
 			keywords: "fit width long image manga scroll 适应 宽度 长图 漫画", needsImage: true,
-			run: func(c *myui.Context) {
+			run: func(_ *myui.Context) {
 				if st.Compare.Active {
 					pW, pH := comparePaneSize(st.Compare.Layout, st.StageW, st.StageH)
 					pIns := comparePaneInsets(st.Compare.Layout, st.ActiveInsets(), st.PureCanvas)
@@ -339,43 +334,31 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 					if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
 						st.CompareFocusedSlot().Viewport.FitWidth(pW, pH, fw, fh, pIns)
 						a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
-						c.Toast(tr.ToastFitWidthOn)
 					}
 					return
 				}
 				if _, ast, _ := st.CurrentAsset(); ast != nil {
 					iw, ih := a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
 					st.Viewport.FitWidth(st.StageW, st.StageH, iw, ih, st.ActiveInsets())
-					c.Toast(tr.ToastFitWidthOn)
 				}
 			},
 		},
 		{
 			id: "cmd-lock-zoom", title: tr.MenuLockZoom, shortcut: a.scLabel(app.ShortcutLockZoom),
 			keywords: "lock zoom pan keep scale compare 锁定 缩放 位置", needsImage: true,
-			run: func(c *myui.Context) {
+			run: func(_ *myui.Context) {
 				st.Settings.LockZoom = !st.Settings.LockZoom
 				st.PersistSettings()
-				if st.Settings.LockZoom {
-					c.Toast(tr.ToastLockZoomOn)
-				} else {
-					c.Toast(tr.ToastLockZoomOff)
-				}
 			},
 		},
 		{
 			id: "cmd-alpha-light", title: tr.MenuAlphaGridLight, shortcut: a.scLabel(app.ShortcutAlphaGridMode),
 			keywords: "alpha transparency checkerboard grid light dark 透明 棋盘格 浅色 深色", needsImage: true,
-			run: func(c *myui.Context) {
+			run: func(_ *myui.Context) {
 				st.Settings.ShowAlphaGrid = true
 				st.Settings.AlphaGridCustomized = true
 				st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
 				st.PersistSettings()
-				if st.Settings.AlphaGridLight {
-					c.Toast(tr.ToastAlphaLightOn)
-				} else {
-					c.Toast(tr.ToastAlphaLightOff)
-				}
 			},
 		},
 		{
@@ -437,23 +420,17 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: a.scLabel(app.ShortcutPixelZoom),
 			keywords: "pixel art nearest neighbor sharp 像素 模式 邻近", needsImage: true,
-			run: func(c *myui.Context) {
+			run: func(_ *myui.Context) {
 				st.Settings.Pixelated = !st.Settings.Pixelated
 				st.ApplySettings()
 				st.PersistSettings()
-				if st.Viewport.Pixelated {
-					c.Toast(tr.ToastPixelOn)
-				} else {
-					c.Toast(tr.ToastPixelOff)
-				}
 			},
 		},
 		{
 			id: "cmd-bg", title: tr.CmdCycleBg, shortcut: a.scLabel(app.ShortcutCycleBackdrop),
 			keywords: "theme appearance dark light system backdrop background 主题 外观 深色 浅色 黑白 跟随系统",
-			run: func(c *myui.Context) {
+			run: func(_ *myui.Context) {
 				st.CycleThemeMode()
-				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.themeLabel(st.ThemeMode)))
 			},
 		},
 		{
@@ -462,7 +439,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(c *myui.Context) {
 				next := app.StepUIScale(st.Settings.UIScale, +1)
 				a.setUIScalePct(c, next)
-				c.Toast(fmt.Sprintf(tr.ToastUIScaleFmt, next))
 			},
 		},
 		{
@@ -471,7 +447,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(c *myui.Context) {
 				next := app.StepUIScale(st.Settings.UIScale, -1)
 				a.setUIScalePct(c, next)
-				c.Toast(fmt.Sprintf(tr.ToastUIScaleFmt, next))
 			},
 		},
 		{
@@ -479,7 +454,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			keywords: "ui scale reset 100% default interface dpi 界面 缩放 重置 恢复 默认",
 			run: func(c *myui.Context) {
 				a.setUIScalePct(c, app.DefaultUIScale)
-				c.Toast(fmt.Sprintf(tr.ToastUIScaleFmt, app.DefaultUIScale))
 			},
 		},
 		{
@@ -500,49 +474,8 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-dual-compare", title: tr.CmdDualCompare, shortcut: a.scLabel(app.ShortcutDualCompare),
 			keywords: "compare dual side by side split curtain ab flicker 对比 双图 并排 卷帘 瞬切", needsImage: true,
-			run: func(c *myui.Context) {
-				if st.ToggleCompare() {
-					c.Toast(tr.ToastCompareEntered)
-				}
-			},
-		},
-		{
-			id: "cmd-compare-quad", title: tr.CompareQuadTip,
-			keywords: "compare quad 2x2 four grid select 对比 四图 网格 选片", needsImage: true,
-			run: func(c *myui.Context) {
-				if st.Compare.Active {
-					a.setCompareLayout(app.CompareQuad, st.StageW, st.StageH, st.ActiveInsets())
-					c.Toast(tr.ToastCompareQuadEntered)
-				} else if st.EnterCompareQuad(nil) {
-					c.Toast(tr.ToastCompareQuadEntered)
-				}
-			},
-		},
-		{
-			id: "cmd-cull-pick", title: tr.CmdCullPick, shortcut: a.scLabel(app.ShortcutCullPick),
-			keywords: "cull pick flag select star 挑片 精选 旗标 标记", needsImage: true,
-			run: func(c *myui.Context) {
-				if p := a.activeTargetPath(); p != "" {
-					a.applyCullingFlag(c, []string{p}, app.MarkPick)
-				}
-			},
-		},
-		{
-			id: "cmd-cull-reject", title: tr.CmdCullReject, shortcut: a.scLabel(app.ShortcutCullReject),
-			keywords: "cull reject flag discard 挑片 淘汰 旗标 标记", needsImage: true,
-			run: func(c *myui.Context) {
-				if p := a.activeTargetPath(); p != "" {
-					a.applyCullingFlag(c, []string{p}, app.MarkReject)
-				}
-			},
-		},
-		{
-			id: "cmd-cull-clear", title: tr.CmdCullClear, shortcut: a.scLabel(app.ShortcutCullClear),
-			keywords: "cull clear unflag mark 挑片 清除 取消 旗标 标记", needsImage: true,
-			run: func(c *myui.Context) {
-				if p := a.activeTargetPath(); p != "" {
-					a.clearCullingOnPaths(c, []string{p})
-				}
+			run: func(_ *myui.Context) {
+				st.ToggleCompare()
 			},
 		},
 		{
@@ -564,21 +497,15 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-toggle-dual-page", title: tr.CmdToggleDualPage, shortcut: a.scLabel(app.ShortcutToggleDualPage),
 			keywords: "dual page manga comic spread reading layout ltr rtl 双页 漫画 阅读 排版", needsImage: true,
-			run: func(c *myui.Context) {
-				layout := st.ToggleDualPage()
-				if layout == app.ReadingDualLTR {
-					c.Toast(tr.ToastDualPageLTR)
-				} else {
-					c.Toast(tr.ToastSinglePage)
-				}
+			run: func(_ *myui.Context) {
+				st.ToggleDualPage()
 			},
 		},
 		{
 			id: "cmd-dual-rtl", title: tr.MenuReadingLayout + ": " + tr.ReadingDualRTL,
 			keywords: "dual page manga rtl right to left 日漫 双页 右到左", needsImage: true,
-			run: func(c *myui.Context) {
+			run: func(_ *myui.Context) {
 				st.SetReadingLayout(app.ReadingDualRTL)
-				c.Toast(tr.ToastDualPageRTL)
 			},
 		},
 		{
@@ -663,7 +590,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(c *myui.Context) {
 				if p := a.activeTargetPath(); p != "" {
 					c.WriteClipboard(archive.ContainerPath(p))
-					c.Toast(tr.ToastCopiedPath)
+					a.notify(c, tr.ToastCopiedPath)
 				}
 			},
 		},
@@ -691,7 +618,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			keywords: "language english chinese zh en 语言 切换 中文 英文",
 			run: func(c *myui.Context) {
 				st.ToggleLang()
-				c.Toast(a.tr().ToastLangSwitched)
 			},
 		},
 	}
@@ -700,15 +626,14 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		allCmds = append(allCmds,
 			paletteEntry{
 				id: "cmd-compare-focus", title: tr.CmdCompareSwitchFocus, shortcut: a.scLabel(app.ShortcutCompareFocus),
-				keywords: "compare focus slot a b c d switch 对比 焦点 切换 槽位", needsImage: true,
-				run: func(c *myui.Context) {
-					nextSlot := st.CycleCompareFocus()
-					c.Toast(fmt.Sprintf(tr.ToastCompareFocusFmt, compareSlotTag(nextSlot)))
+				keywords: "compare focus slot a b switch 对比 焦点 切换 槽位", needsImage: true,
+				run: func(_ *myui.Context) {
+					st.CycleCompareFocus()
 				},
 			},
 			paletteEntry{
 				id: "cmd-compare-layout", title: tr.CmdCompareToggleLayout, shortcut: a.scLabel(app.ShortcutCompareLayout),
-				keywords: "compare layout side by side split curtain top bottom quad 2x2 对比 并排 卷帘 上下 四图", needsImage: true,
+				keywords: "compare layout side by side split curtain top bottom 对比 并排 卷帘 上下", needsImage: true,
 				run: func(_ *myui.Context) {
 					a.toggleCompareLayout(st.StageW, st.StageH, st.ActiveInsets())
 				},
@@ -723,24 +648,20 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			paletteEntry{
 				id: "cmd-compare-sync", title: tr.CmdCompareToggleSync, shortcut: a.scLabel(app.ShortcutCompareSync),
 				keywords: "compare sync lock zoom pan 对比 同步 缩放", needsImage: true,
-				run: func(c *myui.Context) {
+				run: func(_ *myui.Context) {
 					st.Compare.SyncLock = !st.Compare.SyncLock
 					if st.Compare.SyncLock {
 						pW, pH := comparePaneSize(st.Compare.Layout, st.StageW, st.StageH)
 						pIns := comparePaneInsets(st.Compare.Layout, st.ActiveInsets(), st.PureCanvas)
 						a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
-						c.Toast(tr.ToastCompareSyncOn)
-					} else {
-						c.Toast(tr.ToastCompareSyncOff)
 					}
 				},
 			},
 			paletteEntry{
 				id: "cmd-compare-swap", title: tr.CmdCompareSwap, shortcut: a.scLabel(app.ShortcutCompareSwap),
 				keywords: "compare swap ab 对比 交换", needsImage: true,
-				run: func(c *myui.Context) {
+				run: func(_ *myui.Context) {
 					st.SwapCompareSlots()
-					c.Toast(tr.ToastCompareSwapped)
 				},
 			},
 			paletteEntry{
@@ -776,11 +697,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 
 	if !st.Playlist.IsArchive() && !st.Compare.Active {
 		allCmds = append(allCmds,
-			paletteEntry{
-				id: "cmd-quick-triage", title: tr.CmdQuickTriage, shortcut: a.scLabel(app.ShortcutQuickTriage),
-				keywords: "triage classify move copy folder slot 快捷 归档 分类 移动 复制 目录", needsImage: true,
-				run: func(_ *myui.Context) { a.openQuickTriage() },
-			},
 			paletteEntry{
 				id: "cmd-strip-metadata", title: tr.CmdStripMetadata,
 				keywords: "strip metadata exif gps privacy clean 剥离 清除 隐私 元数据", needsImage: true,

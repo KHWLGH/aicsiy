@@ -167,7 +167,6 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 					active = isCmpFocused
 				}
 				isCmpPartner := st.Compare.Active && isCmpSlot && !active
-				cullMark := st.CullingMark(p)
 				name := archive.DisplayName(p)
 
 				var bmp *myui.Bitmap
@@ -259,7 +258,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 					}
 				})
 
-				if isCmpSlot || !cullMark.IsZero() {
+				if isCmpSlot {
 					item.Children(func() {
 						if isCmpSlot {
 							badge := cmpBadges[0]
@@ -291,26 +290,6 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 									myui.Text(c, badge).Font(FontMono).FontSize(9.5).FontWeight(700).TextColor(fg).NoWrap()
 								})
 						}
-						if cullMark.Flag == app.MarkPick {
-							myui.Box(c.Key("fs-cull-flag-"+strconv.Itoa(idx))).
-								Absolute().Top(2).Right(2).Size(7, 7).Radius(3.5).
-								Background(colorCullPickDot).Border(1, myui.RGBA(0, 0, 0, 0.55)).
-								PassThrough()
-						} else if cullMark.Flag == app.MarkReject {
-							myui.Box(c.Key("fs-cull-flag-"+strconv.Itoa(idx))).
-								Absolute().Top(2).Right(2).Size(7, 7).Radius(3.5).
-								Background(colorCullRejectDot).Border(1, myui.RGBA(0, 0, 0, 0.55)).
-								PassThrough()
-						}
-						if cullMark.Rating > 0 {
-							myui.Box(c.Key("fs-cull-star-"+strconv.Itoa(idx))).
-								Absolute().Bottom(2).Right(2).Height(12).Padding(0, 3).
-								Radius(3).Background(colorCullPillBg).Center().PassThrough().
-								Children(func() {
-									myui.Text(c, "★"+strconv.Itoa(int(cullMark.Rating))).
-										Font(FontMono).FontSize(8).FontWeight(700).TextColor(colorCullStarFg).NoWrap()
-								})
-						}
 					})
 				}
 
@@ -319,9 +298,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 						st.SetCompareSlotPath(st.Compare.Focus, p)
 					} else if idx != curIdx {
 						if c.Modifiers()&(myui.Ctrl|myui.Cmd) != 0 {
-							if st.EnterCompareWith(p) {
-								c.Toast(a.tr().ToastCompareEntered)
-							}
+							st.EnterCompareWith(p)
 						} else {
 							st.JumpTo(idx)
 						}

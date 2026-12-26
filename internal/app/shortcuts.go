@@ -44,18 +44,8 @@ const (
 	ShortcutPrevFrame      ShortcutID = "prev_frame"
 	ShortcutNextFrame      ShortcutID = "next_frame"
 	ShortcutPixelInspector ShortcutID = "pixel_inspector"
-	ShortcutQuickTriage    ShortcutID = "quick_triage"
 	ShortcutToggleDualPage ShortcutID = "toggle_dual_page"
 	ShortcutCompareDiff    ShortcutID = "compare_diff"
-	ShortcutCullPick       ShortcutID = "cull_pick"
-	ShortcutCullReject     ShortcutID = "cull_reject"
-	ShortcutCullClear      ShortcutID = "cull_clear"
-	ShortcutCullRate0      ShortcutID = "cull_rate_0"
-	ShortcutCullRate1      ShortcutID = "cull_rate_1"
-	ShortcutCullRate2      ShortcutID = "cull_rate_2"
-	ShortcutCullRate3      ShortcutID = "cull_rate_3"
-	ShortcutCullRate4      ShortcutID = "cull_rate_4"
-	ShortcutCullRate5      ShortcutID = "cull_rate_5"
 
 	// Group 2: Quick Edit & Annotate
 	ShortcutQuickEdit    ShortcutID = "quick_edit"
@@ -184,18 +174,8 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutPrevFrame, ScopeInspect, "Comma"},
 	{ShortcutNextFrame, ScopeInspect, "Period"},
 	{ShortcutPixelInspector, ScopeInspect, "Shift+I"},
-	{ShortcutQuickTriage, ScopeInspect, "M"},
 	{ShortcutToggleDualPage, ScopeInspect, "3"},
 	{ShortcutCompareDiff, ScopeCompare, "Shift+D"},
-	{ShortcutCullPick, ScopeInspect, "Shift+P"},
-	{ShortcutCullReject, ScopeInspect, "Shift+X"},
-	{ShortcutCullClear, ScopeInspect, "U"},
-	{ShortcutCullRate0, ScopeInspect, "Mod+0"},
-	{ShortcutCullRate1, ScopeInspect, "Mod+1"},
-	{ShortcutCullRate2, ScopeInspect, "Mod+2"},
-	{ShortcutCullRate3, ScopeInspect, "Mod+3"},
-	{ShortcutCullRate4, ScopeInspect, "Mod+4"},
-	{ShortcutCullRate5, ScopeInspect, "Mod+5"},
 
 	// Quick Edit & Annotate
 	{ShortcutQuickEdit, ScopeGlobal, "E"},
