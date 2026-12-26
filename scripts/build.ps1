@@ -30,6 +30,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $TargetOS/$TargetArch" }
     $size = (Get-Item -LiteralPath $stage).Length
     if ($size -gt 30MB) { throw "$name is $size bytes (limit 31457280)" }
+    if ($TargetOS -eq 'windows') {
+        $bytes = [System.IO.File]::ReadAllBytes($stage)
+        if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "$name is not a valid PE executable" }
+        $peOff = [System.BitConverter]::ToUInt32($bytes, 0x3C)
+        if ($peOff -lt 0x40 -or ($peOff + 6) -gt $bytes.Length) { throw "$name has invalid PE header offset $peOff" }
+        if ($bytes[$peOff] -ne 0x50 -or $bytes[$peOff+1] -ne 0x45 -or $bytes[$peOff+2] -ne 0 -or $bytes[$peOff+3] -ne 0) {
+            throw "$name is missing PE signature"
+        }
+        $machine = [System.BitConverter]::ToUInt16($bytes, $peOff + 4)
+        $wantMachine = if ($TargetArch -eq 'arm64') { 0xAA64 } else { 0x8664 }
+        if ($machine -ne $wantMachine) {
+            throw ("{0} PE machine mismatch: got 0x{1:X4}, want 0x{2:X4} for windows/{3}" -f $name, $machine, $wantMachine, $TargetArch)
+        }
+    }
     Move-Item -LiteralPath $stage -Destination (Join-Path 'build' $name) -Force
     Write-Host ('{0}  {1} bytes  {2:N2} MiB' -f $name, $size, ($size / 1MB))
 } finally {

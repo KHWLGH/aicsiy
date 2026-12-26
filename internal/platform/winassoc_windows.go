@@ -16,10 +16,12 @@ import (
 const (
 	hkeyCurrentUser   = uintptr(0x80000001)
 	hkeyLocalMachine  = uintptr(0x80000002)
-	keyRead           = 0x20019
-	keySetValue       = 0x0002
+	keyWow6464Key     = 0x0100
+	keyRead           = 0x20019 | keyWow6464Key
+	keySetValue       = 0x0002 | keyWow6464Key
 	errorFileNotFound = 2
 	errorAccessDenied = 5
+	errorMoreData     = 234
 	regSz             = 1
 	regExpandSz       = 2
 	regNone           = 0
@@ -187,10 +189,29 @@ func regQueryString(root uintptr, subKey, valueName string) (string, bool) {
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(unsafe.Pointer(&cb)),
 	)
+	var data []uint16
+	if r1 == errorMoreData && cb >= 2 && cb <= 1<<20 {
+		big := make([]uint16, (cb+1)/2)
+		cb2 := uint32(len(big) * 2)
+		r1, _, _ = procRegQueryValueExW.Call(
+			hKey,
+			uintptr(unsafe.Pointer(namePtr)),
+			0,
+			uintptr(unsafe.Pointer(&typ)),
+			uintptr(unsafe.Pointer(&big[0])),
+			uintptr(unsafe.Pointer(&cb2)),
+		)
+		if r1 == 0 {
+			cb = cb2
+			data = big
+		}
+	} else if r1 == 0 {
+		data = buf[:]
+	}
 	if r1 != 0 || (typ != regSz && typ != regExpandSz) || cb < 2 {
 		return "", false
 	}
-	val := syscall.UTF16ToString(buf[:cb/2])
+	val := syscall.UTF16ToString(data[:cb/2])
 	if typ == regExpandSz && strings.ContainsRune(val, '%') {
 		if expanded, ok := expandEnvString(val); ok {
 			return expanded, true
@@ -436,7 +457,8 @@ func unregisterFileAssociationsInRoot(root uintptr) error {
 	legacyValPtr, _ := syscall.UTF16PtrFromString(legacyProgID)
 	allOpenWith := append(append([]string(nil), supportedImageExtsWin...), supportedComicArchiveExtsWin...)
 	for _, ext := range allOpenWith {
-		subPtr, err := syscall.UTF16PtrFromString(`Software\Classes\` + ext + `\OpenWithProgids`)
+		openWithKey := `Software\Classes\` + ext + `\OpenWithProgids`
+		subPtr, err := syscall.UTF16PtrFromString(openWithKey)
 		if err != nil {
 			continue
 		}
@@ -449,6 +471,9 @@ func unregisterFileAssociationsInRoot(root uintptr) error {
 				procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(legacyValPtr)))
 			}
 			procRegCloseKey.Call(hKey)
+			if regKeyIsEmpty(root, openWithKey) {
+				regDeleteEmptySubKey(root, openWithKey)
+			}
 		} else {
 			recordErr(r0)
 		}

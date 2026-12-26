@@ -210,6 +210,11 @@ func isCOMCLSIDLiveAt(root uintptr, classesPrefix, clsid string, checkPackagedCo
 	}
 	if dllPath, ok := regQueryString(root, srvKey, ""); ok {
 		dllPath = strings.Trim(strings.TrimSpace(dllPath), `"`)
+		if strings.ContainsRune(dllPath, '%') {
+			if expanded, okExp := expandEnvString(dllPath); okExp {
+				dllPath = strings.Trim(strings.TrimSpace(expanded), `"`)
+			}
+		}
 		if dllPath != "" {
 			if fi, err := os.Stat(dllPath); err == nil && !fi.IsDir() {
 				return true
