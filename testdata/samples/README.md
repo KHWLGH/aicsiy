@@ -4,7 +4,7 @@
 
 [License Summary](#license-summary) · [All 28 Format Samples](#all-28-format-samples--attribution) · [Running Compatibility Tests](#running-compatibility-tests)
 
-This directory contains real high-resolution test assets covering all **28 primary image format families** supported by `aicsiy` (`L1` everyday raster/vector/animated, `L2` next-gen high-efficiency codecs, `L3` professional graphics & desktop assets, and `L4` native Camera RAW captures across 9 camera brands). They are used directly by automated decode regression tests ([`internal/decoder/samples_compat_test.go`](../../internal/decoder/samples_compat_test.go)) as well as UI interaction and rendering benchmarks.
+This directory contains real high-resolution test assets covering all **28 primary image format families** supported by `aicsiy` (everyday raster/vector/animated, modern high-efficiency codecs, professional graphics & desktop assets, and native Camera RAW captures across 9 camera brands). They are used directly by automated decode regression tests ([`internal/decoder/samples_compat_test.go`](../../internal/decoder/samples_compat_test.go)) as well as UI interaction and rendering benchmarks.
 
 > **Format Counting Note**: This corpus is organized into **28 primary format families**. Across all supported sibling extensions (such as `.jpg/.jpeg/.jpe/.jfif`, `.bmp/.dib`, `.ico/.cur`, `.jxr/.wdp/.hdp`, etc.), `aicsiy` natively supports **37 viewing extensions** and **11 export formats** — see [Formats, RAW and HDR](../../docs/GUIDE.md#formats-raw-and-hdr) / [支持格式与 HDR](../../docs/GUIDE.zh-CN.md#支持格式与-hdr).
 
@@ -22,7 +22,7 @@ Every sample in this directory is curated from authoritative public-domain or pe
 
 ## All 28 Format Samples & Attribution
 
-### L1 — Core Raster, Vector & Animated Formats (8)
+### Core Raster, Vector & Animated Formats (8)
 
 | Filename | Format / Container | Decoded Size | File Size | License | Upstream Source |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -35,7 +35,7 @@ Every sample in this directory is curated from authoritative public-domain or pe
 | `07_optical_fiber_modes.gif` | Animated GIF (`.gif`) | `600 × 386` (animated) | 2,662 KB | CC0 1.0 | [Wikimedia Commons — *Optical fibres modes vs wavelength.gif*](https://commons.wikimedia.org/wiki/File:Optical_fibres_modes_vs_wavelength.gif) |
 | `08_pluto_rotation_nasa.apng` | Animated PNG (`.apng`) | `720 × 720` (animated) | 3,885 KB | Public Domain | [Wikimedia Commons — *Animated rotation of Pluto.png* (NASA / ESA / SwRI)](https://commons.wikimedia.org/wiki/File:Animated_rotation_of_Pluto.png) |
 
-### L2 — Next-Gen High-Efficiency Codecs (4)
+### Modern High-Efficiency Codecs (4)
 
 | Filename | Format / Container | Decoded Size | File Size | License | Upstream Source |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -44,7 +44,7 @@ Every sample in this directory is curated from authoritative public-domain or pe
 | `11_sunset_mountains.heif` | HEIF (`.heif`) | `2048 × 1370` | 1,143 KB | CC0 1.0 | [Wikimedia Commons — *Sunset in the mountains (Unsplash)*](https://commons.wikimedia.org/wiki/File:Sunset_in_the_mountains_(Unsplash).jpg) (HEVC `.heif` container) |
 | `12_forest_clearing_aerial.jxl` | JPEG XL (`.jxl`) | `2048 × 1150` | 565 KB | CC0 1.0 | [Wikimedia Commons — *Forest clearing from above 1 (Unsplash)*](https://commons.wikimedia.org/wiki/File:Forest_clearing_from_above_1_(Unsplash).jpg) (ISO/IEC 18181 VarDCT) |
 
-### L3 — Professional Graphics, Game Textures & Desktop Assets (7)
+### Professional Graphics, Game Textures & Desktop Assets (7)
 
 | Filename | Format / Container | Decoded Size | File Size | License | Upstream Source |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -56,7 +56,7 @@ Every sample in this directory is curated from authoritative public-domain or pe
 | `18_mailboxes_krita_doc.kra` | Krita Document (`.kra`) | `1600 × 1060` | 2,467 KB | CC0 1.0 | [Wikimedia Commons — *Mailboxes - A Numbers Game (Unsplash)*](https://commons.wikimedia.org/wiki/File:Mailboxes_-_A_Numbers_Game_(Unsplash).jpg) (standard Krita 2.0 ZIP archive) |
 | `19_ocean_city_pier_wic.jxr` | JPEG XR / HD Photo (`.jxr`) | `2400 × 1600` | 279 KB | CC0 1.0 | [Wikimedia Commons — *Ocean City, United States (Unsplash QELYdk58wOo)*](https://commons.wikimedia.org/wiki/File:Ocean_City,_United_States_(Unsplash_QELYdk58wOo).jpg) (Windows WIC `WmpBitmapEncoder`) |
 
-### L4 — Native Camera RAW Captures Across 9 Brands (9)
+### Native Camera RAW Captures Across 9 Brands (9)
 
 All 9 Camera RAW files come directly from the open-source photography archive **[raw.pixls.us](https://raw.pixls.us/)** under **[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)**, preserving full raw sensor data, embedded high-res preview streams, and original camera/lens EXIF metadata:
 

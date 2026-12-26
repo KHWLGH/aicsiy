@@ -6,7 +6,7 @@
 
 ## Unreleased vs v1.2.0 综合性能、内存与体积复测
 
-以下为同一台 Intel Core Ultra 9 285H（16 逻辑处理器、31.4 GiB 内存、Intel Arc 140T 笔记本 GPU、Windows 11 `10.0.26300`、Go `1.27.4`、`CGO_ENABLED=0`、交流电源插电状态 `PowerLineStatus=Online`）上，针对 **Unreleased（`fac58e3`）** 与 **`v1.2.0`**（官方同机便携发布包 `aicsiy-v1.2.0-windows-amd64-portable.zip`）的实机对比复测。本周期落地空窗延迟着色器预编译、`RingCache.PrimaryFitOnDemand` 按需 Fit 代理降堆（默认 Fit 视图停留在视口级 `FitProxy`、缩放/编辑/取色时按需升级全图 `L0`）、`ThumbStore` 去 `e.rgba` 原子时间戳惰性 LRU 与 GPU 驱逐回收、零 STW `runtime/metrics` 堆提交量空闲归还（`3.5s`）、非 RAW 场景零 `aicsiy-raw.dll` 误加载、RAW ABI v4（可复用句柄、AVX2 **RCD** 去马赛克、富士 **X-Trans Markesteijn** 与 SuperCCD **Catmull-Rom 16-tap** 抗振铃、DNG `OpcodeList2`/`HueSatMap`/`ToneCurve`）、CMYK ICC 17⁴ 缓存查表与纯 Go 有损 **VP8** 编码器。
+以下为同一台 Intel Core Ultra 9 285H（16 逻辑处理器、31.4 GiB 内存、Intel Arc 140T 笔记本 GPU、Windows 11 `10.0.26300`、Go `1.27.4`、`CGO_ENABLED=0`、交流电源插电状态 `PowerLineStatus=Online`）上，针对 **Unreleased（`fac58e3`）** 与 **`v1.2.0`**（官方同机便携发布包 `aicsiy-v1.2.0-windows-amd64-portable.zip`）的实机对比复测。本周期落地空窗延迟着色器预编译、`RingCache.PrimaryFitOnDemand` 按需按窗口尺寸解码以降低堆内存（默认 Fit 视图停留在视口级 `FitProxy`、缩放/编辑/取色时按需升级全图 `L0`）、`ThumbStore` 去 `e.rgba` 原子时间戳惰性 LRU 与 GPU 驱逐回收、零 STW `runtime/metrics` 堆提交量空闲归还（`3.5s`）、非 RAW 场景零 `aicsiy-raw.dll` 误加载、RAW ABI v4（可复用句柄、AVX2 **RCD** 去马赛克、富士 **X-Trans Markesteijn** 与 SuperCCD **Catmull-Rom 16-tap** 抗振铃、DNG `OpcodeList2`/`HueSatMap`/`ToneCurve`）、CMYK ICC 17⁴ 缓存查表与纯 Go 有损 **VP8** 编码器。
 
 ### 1. 真实 Windows 进程内存对比（`v1.2.0` vs Unreleased `fac58e3`，隔离便携运行，3 轮中位数）
 
@@ -33,14 +33,14 @@
 | `22_nikon_d3.nef` | 96.3 *(66.2 MB)* | **31.02 *(65.9 MB)*** | 66.3 | **66.1 / 98.0** | 复用快 **3.10×** · 冷开半尺寸持平 |
 | `23_sony_alpha_a200.arw` | 132.9 *(55.6 MB)* | **31.08 *(54.9 MB)*** | 112.5 | **110.1 / 134.7** | 复用快 **4.28×** · 冷开半尺寸 -2.1% |
 | `24_apple_iphone_se.dng` | 47.3 *(66.8 MB)* | **33.53 *(66.3 MB)*** | 24.2 | **22.5 / 53.5** | 复用快 **1.41×** · 冷开半尺寸 -7.0%（新增 DNG GainMap/HueSatMap） |
-| `25_fujifilm_finepix_s5200.raf` | 50.9 *(28.5 MB)* | **45.02 *(28.4 MB)*** | 39.4 | **56.3 / 63.8** | 复用快 **1.13×** · SuperCCD 45° 升质 Catmull-Rom 16-tap 抗振铃 |
+| `25_fujifilm_finepix_s5200.raf` | 50.9 *(28.5 MB)* | **45.02 *(28.4 MB)*** | 39.4 | **56.3 / 63.8** | 复用快 **1.13×** · SuperCCD 45° 提升画质至 Catmull-Rom 16-tap 抗振铃 |
 | `26_olympus_e510.orf` | 171.8 *(55.4 MB)* | **26.04 *(54.7 MB)*** | 151.5 | **144.1 / 168.8** | 复用快 **6.60×** · 冷开半尺寸 -4.9% |
 | `27_panasonic_lumix_lx7.rw2` | 37.7 *(54.8 MB)* | **25.31 *(54.6 MB)*** | 18.2 | **18.2 / 42.3** | 复用快 **1.49×** · 冷开半尺寸持平 |
 | `28_pentax_k200d.pef` | 82.6 *(55.1 MB)* | **26.13 *(55.0 MB)*** | 60.5 | **57.5 / 81.5** | 复用快 **3.16×** · 冷开半尺寸 -5.0% |
 
 *注：ABI v4 新增单槽 5s 空闲过期的 `PreparedRaw` 句柄缓存（`FitProxy` 半尺寸首帧 → 全图 `L0` 升级 / 16 位导出免二次比特流解压），因此连续 `BenchmarkRAWDevelop` 实测反映的是「句柄复用后的 AVX2 RCD 去马赛克 + Go `Asset` + 14 位线性光 Mipmap」耗时（较 `v1.2.0` 提速 **1.13×–6.60×**）；冷开无句柄复用的纯 Rust 端到端耗时取自 `cargo test --release test_all_9_raw_samples_parity_and_speed` 串行 5 轮中位数（所有 9 张 RAW 半/全图 `shift = 0.06–0.79`、`mae8x8 = 0.10–1.43` 全部通过）。富士 `S5200`（`.raf`）冷开半尺寸由 `39.4 ms` 升至 `56.3 ms` 系 SuperCCD 45° 重采样升级为 Catmull-Rom 16-tap 抗振铃算法的合理画质代价。*
 
-### 3. 应用内缩略图、调色导出、新增 ICC/VP8 特性与 120Hz 工作区微基准
+### 3. 应用内缩略图、调色导出、新增 ICC/VP8 特性与界面帧渲染微基准
 
 以下 Go 微基准在同一台插电主机上串行（`-p 1 -count 5 -modfile build/go.hdr.mod`）运行取 5 轮中位数（编码/调色/ICC/Rust 热路径与 `fac58e3` 完全一致，并在 `fac58e3` 复核 `B/op` 与 `allocs/op` 零退化）：
 
@@ -76,9 +76,9 @@
 | **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *（`2.80 KiB / 76 allocs`）* | +55%，`fac58e3` 时含筛选胶囊/排序条/挑片徽标/多选栏（挑片与多行图库控件已于 `v1.3.0` 前精简移除），仍远低于 120Hz `8.33 ms` 帧预算 |
 | **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *（`2.91 KiB / 97 allocs`）* | +32%，`fac58e3` 时为 82 项快捷键与副键开关（`v1.3.0` 前精简至 72 项主快捷键），仍 `< 0.14 ms` |
 
-### 4. 最新全平台可执行文件与伴随 DLL 体积（Unreleased `fac58e3`）
+### 4. 最新全平台可执行文件与可选扩展 DLL 体积（Unreleased `fac58e3`）
 
-所有 6 个跨平台目标均经 `scripts/build.ps1` 实测编译通过并远低于 **30 MiB（`31,457,280` 字节）** 体积红线：
+所有 6 个跨平台目标均经 `scripts/build.ps1` 实测编译通过并远低于 **30 MiB（`31,457,280` 字节）** 体积上限：
 
 | 产物 | 目标平台 / 说明 | 精确字节数 | 体积 *(MiB)* | 距上限余量 / 对比 `v1.2.0` |
 |---|---|---:|---:|---|
@@ -89,11 +89,11 @@
 | `aicsiy-linux-amd64` | Linux `amd64` | **25,399,523** | **24.22 MiB** | 距 30 MiB 余 **5.78 MiB** |
 | `aicsiy-linux-arm64` | Linux `arm64` | **22,675,683** | **21.63 MiB** | 距 30 MiB 余 **8.37 MiB** |
 | `aicsiy-raw.dll` | 可选纯 Rust RAW 加速库（ABI v4） | **6,471,168** | **6.17 MiB** | 距 8 MiB 余 **1.83 MiB**（较 `v1.2.0` +0.44 MiB / +7.8%） |
-| `aicsiy-thumb.dll` | 可选纯 Rust 资源管理器缩略图库 | **4,873,216** | **4.65 MiB** | 距 8 MiB 余 **3.35 MiB**（流式 + BC1–BC7/BC6H + RAW + Win10/LTSC 补位） |
+| `aicsiy-thumb.dll` | 可选纯 Rust 资源管理器缩略图库 | **4,873,216** | **4.65 MiB** | 距 8 MiB 余 **3.35 MiB**（流式 + BC1–BC7/BC6H + RAW + Win10/LTSC 条件接管） |
 
 ## v1.2.0 vs v1.1.6 RAW、缩略图、调色、显色准确度与体积复测
 
-以下为同一台 Intel Core Ultra 9 285H（16 逻辑处理器、31.4 GiB 内存、Intel Arc 140T 笔记本 GPU、Windows 11 `10.0.26300`、Go `1.27.4`、`CGO_ENABLED=0`）上实测的对比数据。`v1.2.0` 新增可选纯 Rust 伴随动态库（`aicsiy-raw.dll` ABI v3：OS mmap、`AVX2+FMA`、并行 SuperCCD 45°、DNG 双光源校准、Display P3 直出与 16 位导出源；`aicsiy-thumb.dll` 隔离进程资源管理器缩略图）、应用内缩略图内嵌/mip 快路径、ISO 18619 黑点补偿 + 33³ 四面体 3D LUT、14 位线性光 Lanczos-3 Mipmap 与 GPU Lanczos-16 下采样，以及调色 / PNG / UI 热路径深度优化。
+以下为同一台 Intel Core Ultra 9 285H（16 逻辑处理器、31.4 GiB 内存、Intel Arc 140T 笔记本 GPU、Windows 11 `10.0.26300`、Go `1.27.4`、`CGO_ENABLED=0`）上实测的对比数据。`v1.2.0` 新增可选纯 Rust 扩展库（`aicsiy-raw.dll` ABI v3：OS mmap、`AVX2+FMA`、并行 SuperCCD 45°、DNG 双光源校准、Display P3 直出与 16 位导出源；`aicsiy-thumb.dll` 隔离进程资源管理器缩略图）、应用内缩略图内嵌/mip 快路径、ISO 18619 黑点补偿 + 33³ 四面体 3D LUT、14 位线性光 Lanczos-3 Mipmap 与 GPU Lanczos-16 下采样，以及调色 / PNG / UI 热路径深度优化。
 
 ### 1. 9 大厂商全传感器 RAW 显影（`v1.1.6` WIC → Rust 首版 → `v1.2.0` ABI v3）
 
@@ -304,7 +304,7 @@
 | macOS（`v1.1.0` 跨平台参考） | 22,436,928 | 20,167,826 |
 | Linux（`v1.1.0` 跨平台参考） | 21,627,107 | 19,267,811 |
 
-Windows x64 从 `v1.1.6`（`17.67 MiB`）到 `v1.2.0`（`18.07 MiB`，新增 ABI v3 广色域/16 位 RAW 接入、云端占位缩略图、资源管理器缩略图管理、ISO 18619 黑点补偿 / 33³ 四面体 ICC 以及线性光 Mipmap / GPU 下采样）增加 **+419,840 字节（+2.27%）**。两枚可选纯 Rust 伴随动态库均远低于 8 MiB 上限：**`aicsiy-raw.dll` 为 6,004,736 字节（5.73 MiB，ABI v3，低于峰值 6.24 MiB）**，**`aicsiy-thumb.dll` 为 3,869,184 字节（3.69 MiB，较峰值 4.47 MiB 减重 -17.4%）**，PE 导入表均仅依赖系统 / UCRT 运行库。构建脚本对每个可执行文件执行 **31,457,280 字节（30 MiB）**上限检查，打包流程也检查归档和安装包。
+Windows x64 从 `v1.1.6`（`17.67 MiB`）到 `v1.2.0`（`18.07 MiB`，新增 ABI v3 广色域/16 位 RAW 接入、云端占位缩略图、资源管理器缩略图管理、ISO 18619 黑点补偿 / 33³ 四面体 ICC 以及线性光 Mipmap / GPU 下采样）增加 **+419,840 字节（+2.27%）**。两枚可选纯 Rust 扩展库均远低于 8 MiB 上限：**`aicsiy-raw.dll` 为 6,004,736 字节（5.73 MiB，ABI v3，低于峰值 6.24 MiB）**，**`aicsiy-thumb.dll` 为 3,869,184 字节（3.69 MiB，较峰值 4.47 MiB 减小体积 -17.4%）**，PE 导入表均仅依赖系统 / UCRT 运行库。构建脚本对每个可执行文件执行 **31,457,280 字节（30 MiB）**上限检查，打包流程也检查归档和安装包。
 
 六个构建目标均已在 Windows 主机上验证，macOS arm64 和 Linux amd64 的测试程序也已交叉编译。仓库 CI 配置了 macOS、Linux 原生测试和 Linux 开窗检查，本机的像素对比覆盖 Windows。macOS/Linux 现已补齐零 CGO 桌面集成（多屏显示 ICC、壁纸枚举与设置、CUPS `lp` 打印、Apple Vision / `tesseract` OCR、`kqueue` / `inotify` 目录监听、Unix 套接字单实例、`.desktop` / `.app` 集成与可选 `libaicsiy_raw.{dylib,so}`）；D3D11 FP16 HDR 输出、WIC 解码与 `aicsiy-thumb.dll` 资源管理器缩略图扩展仍由 Windows 专属提供。
 

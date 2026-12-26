@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [6 套预编译着色器](#六套预编译着色器与体积瘦身) · [性能与安全加固](#性能设计安全加固与零-cgo-多平台集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **`20.77 MiB`**，可独立运行；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）通过 `syscall` / `purego` / COM 动态加载。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **`20.77 MiB`**，可独立运行；可选纯 Rust 扩展库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）通过 `syscall` / `purego` / COM 动态加载。
 
 ## 技术栈
 
@@ -43,7 +43,7 @@ aicsiy/
 │   ├── PERFORMANCE.zh-CN.md   # 简体中文桌面版性能与画质复测报告
 │   └── screenshots/           # 21 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
-│   ├── app/                   # 状态机、异步目录水合 (LCMapStringEx)、组合筛选语法、双图对比、目录监听 (watcher.go)、配置与 72 项快捷键
+│   ├── app/                   # 状态机、异步加载目录列表 (LCMapStringEx)、组合筛选语法、双图对比、目录监听 (watcher.go)、配置与 72 项快捷键
 │   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 2 层嵌套展开 nested.go + CJK 多编码识别 encoding.go + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
 │   ├── cache/                 # 192 MiB RingCache (PrimaryFitOnDemand、对比槽位锁定 + 单活跃 L0)、原子时间戳惰性 LRU ThumbStore (ICC 同步)、Oklab 与 RGB/Parade 直方图引擎
 │   ├── decoder/               # 37 扩展名路由、WIC 线程池、RAW ABI v4 (Windows syscall + Unix purego)、UltraHDR/Apple GainMap (gainmap.go)、OpenEXR PIZ/B44/DWA、PSD 图层回退、BigTIFF、异步栅格/SVG 瓦片与 HDR 线性 Mipmap
@@ -52,7 +52,7 @@ aicsiy/
 │   ├── imgmeta/               # 零依赖 EXIF、GPS/海拔、IPTC/XMP 与 RAW 内嵌预览解析器
 │   ├── platform/              # DLL 加固、SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) 目录监听、LCMapStringEx 排序键、WCS/CoreGraphics/X11·colord ICC、WinRT/Vision/tesseract OCR、CUPS/多桌面壁纸、Unix 套接字单实例、纯 Go 二维码、最近打开、敏感临时文件覆零清理与官方直连更新器
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map、ICC v4 mAB/mBA/mpet (icc_mpe.go) 与 33³ 四面体 3D LUT
-│   ├── ui/                    # 暗房 Fluent 2 亚克力界面、单行图库（筛选/排序下拉）、compareDiff 着色器、双图对比、双页阅读、拆分取色器/标尺、底部单槽克制 HUD 提示、批处理/EXIF 编辑/OCR·QR 弹窗、12 工具标注与全窗六栏设置
+│   ├── ui/                    # Fluent 2 亚克力界面、单行图库（筛选/排序下拉）、compareDiff 着色器、双图对比、双页阅读、拆分取色器/标尺、底部单槽轻提示、批处理/EXIF 编辑/OCR·QR 弹窗、12 工具标注与六分类设置界面
 │   └── wincom/                # 零 CGO COM 虚表封装与 System32 绝对路径 DLL 加载器 (wincom.DLL)
 ├── packaging/                 # Inno Setup 安装脚本 (.iss)、macOS Info.plist.tmpl 与多文件 Winget 清单
 ├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB 与 20s 回退、macOS Metal & Linux OpenGL 16-bit/FP16 与硬件线性采样、SVG.ImageRegion、DropOnUploadEvictable、IDXGIDevice3::Trim()、内嵌 DXBC、WM_QUERYENDSESSION 优雅退出与原生高刷节拍)
@@ -62,8 +62,8 @@ aicsiy/
 │   ├── compat/                # 轻量化 37/37 全扩展名、动图、HDR、压缩包与畸形负向兼容测试集
 │   └── samples/               # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
 └── tools/
-    ├── winraw/                # 可选纯 Rust 多核真 RAW 伴随库 (aicsiy-raw.dll / libaicsiy_raw.{dylib,so}，ABI v4，RCD + X-Trans Markesteijn + DNG GainMap/HueSatMap/ToneCurve)
-    └── winthumb/              # 可选隔离进程资源管理器 IThumbnailProvider COM DLL (aicsiy-thumb.dll，流式 Read+Seek、DDS BC1–BC7/BC6H、RAW 预览与 Win10/LTSC WebP/HEIC/AVIF/JXL 条件补位)
+    ├── winraw/                # 可选纯 Rust 多核 RAW 解码库 (aicsiy-raw.dll / libaicsiy_raw.{dylib,so}，ABI v4，RCD + X-Trans Markesteijn + DNG GainMap/HueSatMap/ToneCurve)
+    └── winthumb/              # 可选隔离进程资源管理器 IThumbnailProvider COM DLL (aicsiy-thumb.dll，流式 Read+Seek、DDS BC1–BC7/BC6H、RAW 预览与 Win10/LTSC WebP/HEIC/AVIF/JXL 条件注册)
 ```
 
 ## 六套预编译着色器与体积瘦身
@@ -87,26 +87,26 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11
 | :--- | :--- | :--- |
 | **Go GC 与按需 Fit 代理** | `GOGC=75`、`GOMEMLIMIT=384 MiB` + `RingCache`（`192 MiB`，`PrimaryFitOnDemand`） | 大尺寸静态 SDR（`>4.5MP`，覆及 PSD/TIFF/BigTIFF/HEIC/AVIF/JXL/WIC）在 Fit 看图时优先解码屏幕尺寸 `FitProxy`，仅在放大、快编或像素取色时按需升级全分辨率 `L0`；配合后台单工人异步栅格切块、零重复解析 SVG 区域瓦片（`SVG.ImageRegion`）、HDR 线性光 Mipmap 与可驱逐显存（`DropOnUploadEvictable`） |
 | **RAW ABI v4 与跨平台 `purego`** | `tools/winraw`（`aicsiy-raw.dll` / `libaicsiy_raw.{dylib,so}`） | ABI v4 支持句柄复用（半尺寸与全分辨率共享解包）、原子取消令牌（`-100`）、L2 分块 AVX2 **RCD** 与富士 **X-Trans Markesteijn**（1/3-pass）去马赛克、DNG `OpcodeList2` 暗角矫正、`ProfileHueSatMapData1/2`、`ProfileToneCurve`、Display P3 / Adobe RGB 直出与可选 5×5 YCbCr 色度降噪；macOS / Linux 通过 `purego` 零 CGO 加载 |
-| **`winthumb` 流式与补位** | `tools/winthumb`（`aicsiy-thumb.dll`，`4.65 MiB`） | `ComStreamReader`（`AgileReference<IStream>` + STA 回退）直接按需 `Read + Seek`，消除 64 MiB 整文件内存缓冲；内置纯 Rust DDS **BC1–BC7 / BC6H** 解码、9 种相机 **RAW** 内嵌预览，以及 Win10 / LTSC 缺失系统解码器时的 `.webp` / `.heic` / `.avif` / `.jxl` 条件自动补位 |
-| **多平台实时 ICC 与 GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** 按用户/系统级查询 + `WM_DISPLAYCHANGE` 实时监听、macOS `purego` CoreGraphics、Linux `purego` X11 `_ICC_PROFILE` + `colord` 回退；`radiance` 补全 ICC v4 `mAB`/`mBA`/`mpet` 浮点管线；受守卫的 GPU 显示器 ICC 3D LUT（`SetDisplayICCLUT`）并与 `ThumbStore` ICC 代际联动 |
-| **零锁目录监听与排序** | `SHChangeNotifyRegister` + `LCMapStringEx` + 惰性 LRU `ThumbStore` | 本地固定盘/内存盘走零句柄占用 Shell 推送通知（跳过 UNC/SMB 网盘）；`LCMapStringEx` 预计算排序键把 `O(N log N)` 次 Win32 调用变为纯 Go `bytes.Compare`；`ThumbStore` 原子时间戳惰性 LRU；云占位缩略图独立 STA 池加目录超时熔断器（3 次超时冷却 30s） |
-| **macOS / Linux 本地补丁** | `patches/mygo-hdr.patch` | 除 Windows D3D11 FP16 HDR / `IDXGIDevice3::Trim()` / 内嵌 DXBC / `WM_QUERYENDSESSION` 外，新增 macOS Metal 与 Linux OpenGL 的 16-bit UNORM/FP16 纹理、GLSL/MSL 硬件线性采样、可驱逐纹理回收、`SVG.ImageRegion` 及 Linux `areaRenderer.Idle()` / `Trim()` |
-| **安全加固与官方直连更新** | `wincom.DLL` + `SetDefaultDllDirectories` + `sensitive_temp.go` + `update*.go` | 所有系统 DLL 通过 `wincom.DLL()` 锁定 `System32` 绝对路径，启动即调用 `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 防范 CWE-427；更新器严格仅走官方 GitHub Releases HTTPS 直连并强制 fail-closed SHA-256 校验；加密包临时文件与冷启动残留退出前覆零擦除 |
+| **`winthumb` 流式与条件注册** | `tools/winthumb`（`aicsiy-thumb.dll`，`4.65 MiB`） | `ComStreamReader`（`AgileReference<IStream>` + STA 回退）直接按需 `Read + Seek`，消除 64 MiB 整文件内存缓冲；内置纯 Rust DDS **BC1–BC7 / BC6H** 解码、9 种相机 **RAW** 内嵌预览，以及 Win10 / LTSC 缺失系统解码器时对 `.webp` / `.heic` / `.avif` / `.jxl` 的条件注册（含真实 COM/WIC 空壳探测、死 CLSID 覆盖、`IInitializeWithFile` 与 `AppContainer (RX)` ACL 配置） |
+| **多平台实时 ICC 与 GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** 按用户/系统级查询 + `WM_DISPLAYCHANGE` 实时监听、macOS `purego` CoreGraphics、Linux `purego` X11 `_ICC_PROFILE` + `colord` 回退；`radiance` 补全 ICC v4 `mAB`/`mBA`/`mpet` 浮点管线；按需启用的 GPU 显示器 ICC 3D LUT（`SetDisplayICCLUT`）并与 `ThumbStore` ICC 代际联动 |
+| **零锁目录监听与排序** | `SHChangeNotifyRegister` + `LCMapStringEx` + 惰性 LRU `ThumbStore` | 本地固定盘/内存盘走零句柄占用 Shell 推送通知（跳过 UNC/SMB 网盘）；`LCMapStringEx` 预计算排序键把 `O(N log N)` 次 Win32 调用变为纯 Go `bytes.Compare`；`ThumbStore` 原子时间戳惰性 LRU；云占位缩略图使用独立 `IShellItemImageFactory` STA 池加目录超时熔断器（3 次超时冷却 30s） |
+| **macOS / Linux 本地补丁** | `patches/mygo-hdr.patch` | 除 Windows D3D11 FP16 HDR（离 HDR 20s 回退 8 位 SDR + TDR/休眠/RDP 自动恢复）、`IDXGIDevice3::Trim()`、内嵌 DXBC 与 `WM_QUERYENDSESSION` 外，新增 macOS Metal 与 Linux OpenGL 的 16-bit UNORM/FP16 纹理、GLSL/MSL 硬件线性采样、可驱逐纹理回收、`SVG.ImageRegion` 及 Linux `areaRenderer.Idle()` / `Trim()` |
+| **安全加固与官方直连更新** | `wincom.DLL` + `SetDefaultDllDirectories` + `sensitive_temp.go` + `update*.go` | 所有系统 DLL 通过 `wincom.DLL()` 锁定 `System32` 绝对路径，启动即调用 `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 防范 CWE-427；更新器仅走官方 GitHub Releases HTTPS 直连并强制校验 SHA-256（失败即中止）；导出替换经同目录临时文件完成并清理已编辑图的旧 EXIF `IFD1` 缩略图；加密包临时文件与冷启动残留退出前覆零擦除 |
 
 ## 构建、测试与自动化流水线
 
 ### 环境要求与编译命令
 
-需 **Go 1.27+**（`CGO_ENABLED=0`），Windows 10/11 x64 下提供一等完整特性支持。*（提示：`testdata/samples/` 包含约 140 MiB 高分辨率 RAW/HDR 实拍测试样张，快速拉取源码建议使用 `git clone --depth=1`。）*
+需 **Go 1.27+**（`CGO_ENABLED=0`），Windows 10/11 x64 下提供完整原生支持。*（提示：`testdata/samples/` 包含约 140 MiB 高分辨率 RAW/HDR 实拍测试样张，快速拉取源码建议使用 `git clone --depth=1`。）*
 
 ```powershell
 # Windows 纯 Go 完整发行编译（约 20.77 MiB，启用原生 FP16 HDR 与 6 套预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB，仅依赖 OS/UCRT）
+# 可选：构建纯 Rust 扩展 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB，仅依赖 OS/UCRT）
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch amd64
 
-# Windows ARM64 主程序与可选 ARM64 伴随 DLL（自包含 gnullvm 或 MSVC）
+# Windows ARM64 主程序与可选 ARM64 扩展 DLL（自包含 gnullvm 或 MSVC）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -TargetArch arm64
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch arm64 -RustTarget aarch64-pc-windows-gnullvm -SkipTests
 
@@ -177,9 +177,9 @@ $env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
 
 在 Windows x64 的 PowerShell 中将 `ISCC_PATH` 指向实际的 Inno Setup 7 编译器，或给两个脚本传入 `-IsccPath`。打包脚本会在 `build/` 生成 amd64 与 arm64 安装包、便携 ZIP、第三方许可与 `build/SHA256SUMS.txt`（**安装包排在最前**），校验 PE 架构头（`0x8664` / `0xAA64`）、`ProductVersion` 与 30 MiB 体积上限，并将版本和哈希同步写入 `build/winget/`（拦截任何未替换占位符）。Inno Setup 7.1.1 使用 `SetupArchitecture=x64`（在 Windows 11 ARM64 上自动加载原生 ARM64EC `islzma-Arm64EC.dll`），其中 ARM64 安装包配置 `ArchitecturesAllowed=arm64` / `ArchitecturesInstallIn64BitMode=arm64`（`MinVersion=10.0.22000`），x64 安装包配置 `x64compatible`（`MinVersion=10.0.17763`）。本地仅打便携包或仅打 x64 包时可省略 `-RequireInstaller` / `-RequireArm64`。
 
-在尚未安装或注册 aicsiy 的 Windows 用户账户下运行 `./scripts/test-installer.ps1`。脚本用当前程序和 `0.0.0` 版本号模拟旧安装，静默升级后检查主程序、伴随 DLL、许可文件、37 种文件关联和卸载清理。
+在尚未安装或注册 aicsiy 的 Windows 用户账户下运行 `./scripts/test-installer.ps1`。脚本用当前程序和 `0.0.0` 版本号模拟旧安装，静默升级后检查主程序、扩展 DLL、许可文件、37 种文件关联和卸载清理。
 
-在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，交叉编译 Windows amd64 与 ARM64 伴随 DLL（`aarch64-pc-windows-gnullvm`），完成测试并打包双架构安装包与便携 ZIP，上传 `aicsiy-windows` 构建产物。推送与程序版本一致的 `v*` 标签还会构建 macOS（`arm64`/`amd64`，通过 [`scripts/package-macos.sh`](../scripts/package-macos.sh) 与 [`packaging/macos/Info.plist.tmpl`](../packaging/macos/Info.plist.tmpl) 生成带全部 37 种图像 + 11 种压缩包 `CFBundleDocumentTypes`、`UTImportedTypeDeclarations`、`/Applications` 软链与 `libaicsiy_raw.dylib` 的 `.dmg` 和 `.tar.gz`）与 Linux（`ubuntu-latest` `amd64` 与 `ubuntu-24.04-arm` `arm64`，经 SHA-256 校验的 `appimagetool` 1.9.1 `.AppImage` 与 `.tar.gz`，内含 `libaicsiy_raw.so`），将全部桌面归档哈希追加至 `SHA256SUMS.txt`，通过 [`scripts/release-notes.ps1`](../scripts/release-notes.ps1) 生成双语发布正文并发布 GitHub Release（安装包排在最前）。
+在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，交叉编译 Windows amd64 与 ARM64 扩展 DLL（`aarch64-pc-windows-gnullvm`），完成测试并打包双架构安装包与便携 ZIP，上传 `aicsiy-windows` 构建产物。推送与程序版本一致的 `v*` 标签还会构建 macOS（`arm64`/`amd64`，通过 [`scripts/package-macos.sh`](../scripts/package-macos.sh) 与 [`packaging/macos/Info.plist.tmpl`](../packaging/macos/Info.plist.tmpl) 生成带全部 37 种图像 + 11 种压缩包 `CFBundleDocumentTypes`、`UTImportedTypeDeclarations`、`/Applications` 软链与 `libaicsiy_raw.dylib` 的 `.dmg` 和 `.tar.gz`）与 Linux（`ubuntu-latest` `amd64` 与 `ubuntu-24.04-arm` `arm64`，经 SHA-256 校验的 `appimagetool` 1.9.1 `.AppImage` 与 `.tar.gz`，内含 `libaicsiy_raw.so`），将全部桌面归档哈希追加至 `SHA256SUMS.txt`，通过 [`scripts/release-notes.ps1`](../scripts/release-notes.ps1) 生成双语发布正文并发布 GitHub Release（安装包排在最前）。
 
 ### 版本与更新日志流程
 

@@ -40,7 +40,7 @@ Each scenario ran 3 independent fresh OS processes in an isolated portable direc
 
 *ABI v4 introduces a 1-slot 5s idle-expiring `PreparedRaw` handle cache (eliminating bitstream re-decompression across `FitProxy` half-size first paint → full-res `L0` upgrade / 16-bit export), so steady-state `BenchmarkRAWDevelop` measures handle-reused AVX2 RCD demosaic + Go `Asset` + 14-bit linear mipmaps (**1.13×–6.60×** faster than `v1.2.0`). Cold uncached pure-Rust timings are 5-run serial medians from `cargo test --release test_all_9_raw_samples_parity_and_speed` (all 9 RAWs pass with `shift = 0.06–0.79` and `mae8x8 = 0.10–1.43`). Fujifilm `S5200` (`.raf`) cold half-size moved from `39.4 ms` to `56.3 ms` due to upgrading 45° SuperCCD resampling to 16-tap Catmull-Rom with anti-ringing.*
 
-### 3. In-App Thumbnails, Grading, New ICC / VP8 Benchmarks & 120Hz Workspaces
+### 3. In-App Thumbnails, Grading, New ICC / VP8 Benchmarks & UI Frame Benchmarks
 
 Serial Go microbenchmarks (`-p 1 -count 5 -modfile build/go.hdr.mod`, 5-run medians) measured on the same plugged-in host (codec/grading/ICC/Rust hot paths are identical across `c6aca94` and `fac58e3`, with `B/op` and `allocs/op` verified unchanged on `fac58e3`):
 
@@ -76,7 +76,7 @@ Serial Go microbenchmarks (`-p 1 -count 5 -modfile build/go.hdr.mod`, 5-run medi
 | **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *(`2.80 KiB / 76 allocs`)* | +55% (filter capsules, sort track, culling badges, multi-select bar at `fac58e3`; culling & multi-row gallery controls streamlined/removed before `v1.3.0`; well within 120Hz `8.33 ms` budget) |
 | **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *(`2.91 KiB / 97 allocs`)* | +32% (82 shortcuts & secondary-key controls at `fac58e3`, streamlined to 72 primary shortcuts before `v1.3.0`; `< 0.14 ms`) |
 
-### 4. Cross-Platform Binary & Companion DLL Sizes (Unreleased `fac58e3`)
+### 4. Cross-Platform Binary & Optional Native DLL Sizes (Unreleased `fac58e3`)
 
 All 6 cross-platform targets built via `scripts/build.ps1` and verified well below the **30 MiB (`31,457,280`-byte)** release cap:
 
@@ -89,11 +89,11 @@ All 6 cross-platform targets built via `scripts/build.ps1` and verified well bel
 | `aicsiy-linux-amd64` | Linux `amd64` | **25,399,523** | **24.22 MiB** | **5.78 MiB** below 30 MiB cap |
 | `aicsiy-linux-arm64` | Linux `arm64` | **22,675,683** | **21.63 MiB** | **8.37 MiB** below 30 MiB cap |
 | `aicsiy-raw.dll` | Optional pure-Rust RAW engine (ABI v4) | **6,471,168** | **6.17 MiB** | **1.83 MiB** below 8 MiB DLL budget (+0.44 MiB / +7.8% vs `v1.2.0`) |
-| `aicsiy-thumb.dll` | Optional pure-Rust Explorer thumbnail DLL | **4,873,216** | **4.65 MiB** | **3.35 MiB** below 8 MiB DLL budget (streaming + BC1–BC7/BC6H + RAW + Win10/LTSC fill-in) |
+| `aicsiy-thumb.dll` | Optional pure-Rust Explorer thumbnail DLL | **4,873,216** | **4.65 MiB** | **3.35 MiB** below 8 MiB DLL budget (streaming + BC1–BC7/BC6H + RAW + Win10/LTSC conditional fallback) |
 
 ## v1.2.0 vs v1.1.6 RAW, Thumbnail, Grading, Color Accuracy & Size Benchmarks
 
-Head-to-head comparison measured on the same Intel Core Ultra 9 285H (16 logical CPUs, 31.4 GiB RAM, Intel Arc 140T Laptop GPU, Windows 11 `10.0.26300`, Go `1.27.4`, `CGO_ENABLED=0`). `v1.2.0` adds the optional pure-Rust companion DLLs (`aicsiy-raw.dll` ABI v3 with OS mmap, runtime `AVX2+FMA`, parallel SuperCCD 45°, DNG dual-illuminant calibration, Display P3 direct output & 16-bit source decoding; `aicsiy-thumb.dll` out-of-process Explorer thumbnails), embedded/mip thumbnail fast paths, ICC ISO 18619 BPC + 33³ tetrahedral 3D LUTs, linear-light 14-bit Lanczos-3 mipmaps & GPU Lanczos-16 downsampling, and broad grading/PNG/UI hot-path optimizations.
+Head-to-head comparison measured on the same Intel Core Ultra 9 285H (16 logical CPUs, 31.4 GiB RAM, Intel Arc 140T Laptop GPU, Windows 11 `10.0.26300`, Go `1.27.4`, `CGO_ENABLED=0`). `v1.2.0` adds the optional pure-Rust native DLLs (`aicsiy-raw.dll` ABI v3 with OS mmap, runtime `AVX2+FMA`, parallel SuperCCD 45°, DNG dual-illuminant calibration, Display P3 direct output & 16-bit source decoding; `aicsiy-thumb.dll` out-of-process Explorer thumbnails), embedded/mip thumbnail fast paths, ICC ISO 18619 BPC + 33³ tetrahedral 3D LUTs, linear-light 14-bit Lanczos-3 mipmaps & GPU Lanczos-16 downsampling, and broad grading/PNG/UI hot-path optimizations.
 
 ### 1. 9-Camera Full-Sensor RAW Development (`v1.1.6` WIC → Rust v1 → `v1.2.0` ABI v3)
 
@@ -304,7 +304,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 | macOS (`v1.1.0` cross-platform reference) | 22,436,928 | 20,167,826 |
 | Linux (`v1.1.0` cross-platform reference) | 21,627,107 | 19,267,811 |
 
-Windows x64 grew by **+419,840 bytes (+2.27%)** from `v1.1.6` (`17.67 MiB`) to `v1.2.0` (`18.07 MiB`, adding ABI v3 wide-gamut/16-bit RAW wiring, cloud-placeholder thumbnails, Explorer thumbnail management, ISO 18619 BPC / 33³ tetrahedral ICC, and linear-light mipmaps/GPU downscaling). Optional pure-Rust companion DLLs remain well under the 8 MiB DLL budget: **`aicsiy-raw.dll` = 6,004,736 bytes (5.73 MiB, ABI v3, down from peak 6.24 MiB)** and **`aicsiy-thumb.dll` = 3,869,184 bytes (3.69 MiB, down -17.4% from 4.47 MiB)**, both verified with OS/UCRT-only PE imports. Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
+Windows x64 grew by **+419,840 bytes (+2.27%)** from `v1.1.6` (`17.67 MiB`) to `v1.2.0` (`18.07 MiB`, adding ABI v3 wide-gamut/16-bit RAW wiring, cloud-placeholder thumbnails, Explorer thumbnail management, ISO 18619 BPC / 33³ tetrahedral ICC, and linear-light mipmaps/GPU downscaling). Optional pure-Rust native DLLs remain well under the 8 MiB DLL budget: **`aicsiy-raw.dll` = 6,004,736 bytes (5.73 MiB, ABI v3, down from peak 6.24 MiB)** and **`aicsiy-thumb.dll` = 3,869,184 bytes (3.69 MiB, down -17.4% from 4.47 MiB)**, both verified with OS/UCRT-only PE imports. Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
 
 All six build targets were verified on Windows, and macOS arm64 / Linux amd64 test binaries cross-compile cleanly. Repository CI runs native macOS and Linux test suites plus a real Linux window-open smoke test; pixel diffs run on Windows. macOS and Linux now include zero-CGO desktop integrations (display ICC, wallpaper enumeration/setting, CUPS `lp` printing, Apple Vision / `tesseract` OCR, `kqueue` / `inotify` watching, Unix-socket single instance, `.desktop` / `.app` integration, and optional `libaicsiy_raw.{dylib,so}`); D3D11 FP16 HDR output, WIC decoding, and Explorer `aicsiy-thumb.dll` shell thumbnails remain Windows-specific.
 

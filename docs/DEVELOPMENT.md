@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [6 Precompiled Shaders](#six-precompiled-shaders--binary-slimming) · [Performance & Hardening](#performance-security--zero-cgo-multi-os-integration) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is **`20.77 MiB`**, with optional pure-Rust companion DLLs (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) loaded dynamically via `syscall` / `purego` / COM.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is **`20.77 MiB`**, with optional pure-Rust native libraries (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) loaded dynamically via `syscall` / `purego` / COM.
 
 ## Tech Stack
 
@@ -52,7 +52,7 @@ aicsiy/
 │   ├── imgmeta/               # Zero-dependency EXIF, GPS/altitude, IPTC/XMP & RAW embedded preview parser
 │   ├── platform/              # DLL hardening, SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) watchers, LCMapStringEx sort keys, WCS/CoreGraphics/X11·colord ICC, WinRT/Vision/tesseract OCR, CUPS/DE wallpaper, Unix socket IPC, pure-Go QR, Recent, sensitive temp zero-wipe & official GitHub Releases updater
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map, ICC v4 mAB/mBA/mpet (icc_mpe.go) & 33³ tetrahedral 3D LUT
-│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, single-row Gallery (Filter/Sort popovers), compareDiff shader, Dual Compare, Dual-Page reading, split Eyedropper/Ruler, single-slot quiet HUD notices, Batch/EXIF/OCR·QR modals, 12-tool Annotate & 6-pane Settings
+│   ├── ui/                    # Fluent 2 Acrylic UI, single-row Gallery (Filter/Sort popovers), compareDiff shader, Dual Compare, Dual-Page reading, split Eyedropper/Ruler, single-slot bottom notifications, Batch/EXIF/OCR·QR modals, 12-tool Annotate & six-category Settings
 │   └── wincom/                # Zero-CGO COM vtable helpers & absolute System32 DLL loader (wincom.DLL)
 ├── packaging/                 # Inno Setup installer (.iss), macOS Info.plist.tmpl & multi-file Winget manifests
 ├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB + 20s revert, macOS Metal & Linux OpenGL 16-bit/FP16 & HW linear sampling, SVG.ImageRegion, DropOnUploadEvictable, IDXGIDevice3::Trim(), embedded DXBC, WM_QUERYENDSESSION graceful shutdown & native-Hz pacing)
@@ -62,8 +62,8 @@ aicsiy/
 │   ├── compat/                # Lightweight 37/37 extension compatibility, animated, HDR, archive & malformed fixtures
 │   └── samples/               # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
 └── tools/
-    ├── winraw/                # Optional pure-Rust multi-core true-RAW companion library (aicsiy-raw.dll / libaicsiy_raw.{dylib,so}, ABI v4, RCD + X-Trans Markesteijn + DNG GainMap/HueSatMap/ToneCurve)
-    └── winthumb/              # Optional out-of-process Explorer IThumbnailProvider COM DLL (aicsiy-thumb.dll, streaming Read+Seek, DDS BC1–BC7/BC6H, RAW previews & conditional Win10/LTSC WebP/HEIC/AVIF/JXL)
+    ├── winraw/                # Optional pure-Rust multi-core RAW native library (aicsiy-raw.dll / libaicsiy_raw.{dylib,so}, ABI v4, RCD + X-Trans Markesteijn + DNG GainMap/HueSatMap/ToneCurve)
+    └── winthumb/              # Optional out-of-process Explorer IThumbnailProvider COM DLL (aicsiy-thumb.dll, streaming Read+Seek, DDS BC1–BC7/BC6H, RAW previews & conditional Win10/LTSC WebP/HEIC/AVIF/JXL registration)
 ```
 
 ## Six Precompiled Shaders & Binary Slimming
@@ -87,26 +87,26 @@ Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-c
 | :--- | :--- | :--- |
 | **Go GC & On-Demand FitProxy** | `GOGC=75`, `GOMEMLIMIT=384 MiB` + `RingCache` (`192 MiB`, `PrimaryFitOnDemand`) | Large static SDR images (`>4.5MP` across PSD, TIFF/BigTIFF, HEIC, AVIF, JXL, and WIC) open via viewport-sized `FitProxy` in Fit view and upgrade to full-res `L0` on demand (zoom/edit/pixel loupe); paired with single-worker async raster tiling, zero-reparse SVG region tiling (`SVG.ImageRegion`), HDR linear mipmaps, and evictable GPU VRAM (`DropOnUploadEvictable`) |
 | **RAW ABI v4 & Cross-Platform `purego`** | `tools/winraw` (`aicsiy-raw.dll` / `libaicsiy_raw.{dylib,so}`) | ABI v4 provides handle reuse (half-size & full-res share unpack), atomic cancellation (`-100`), L2-tiled AVX2 **RCD** & Fujifilm **X-Trans Markesteijn** (1/3-pass) demosaicing, DNG `OpcodeList2` GainMap lens shading, `ProfileHueSatMapData1/2`, `ProfileToneCurve`, Display P3 / Adobe RGB output & optional 5×5 YCbCr chroma denoise; loaded via zero-CGO `purego` on macOS and Linux |
-| **`winthumb` Streaming & Fill-In** | `tools/winthumb` (`aicsiy-thumb.dll`, `4.65 MiB`) | `ComStreamReader` (`AgileReference<IStream>` + STA fallback) operates via on-demand `Read + Seek`, eliminating 64 MiB eager full-file buffering; adds pure-Rust DDS **BC1–BC7 / BC6H** decoders, 9-format **Camera RAW** embedded preview extraction, and conditional Win10/LTSC registration for `.webp`, `.heic`, `.avif`, and `.jxl` when OS/Store decoders are absent |
-| **Multi-OS Display ICC & GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** per-user/system-wide queries + `WM_DISPLAYCHANGE` watcher, macOS `purego` CoreGraphics, Linux `purego` X11 `_ICC_PROFILE` + `colord` fallback; full ICC v4 `mAB`/`mBA`/`mpet` float pipelines; guarded GPU Display ICC 3D LUT (`SetDisplayICCLUT`) synced with `ThumbStore` ICC generations |
-| **Zero-Lock Watching & Fast Sorting** | `SHChangeNotifyRegister` + `LCMapStringEx` + lazy-LRU `ThumbStore` | Zero-handle-lock Windows Shell push notifications on local fixed/RAM volumes (skipping UNC/SMB shares); `LCMapStringEx` precomputed binary sort keys turn `O(N log N)` Win32 syscalls into pure-Go `bytes.Compare`; atomic-tick lazy LRU in `ThumbStore`; isolated cloud-placeholder STA pool with per-directory circuit breaker (3 timeouts → 30s cooldown) |
-| **macOS & Linux Local Patches** | `patches/mygo-hdr.patch` | Alongside Windows D3D11 FP16 HDR, `IDXGIDevice3::Trim()`, embedded DXBC, and `WM_QUERYENDSESSION`, adds macOS Metal & Linux OpenGL 16-bit UNORM/FP16 textures, GLSL/MSL hardware linear sampling, evictable texture sweeps, `SVG.ImageRegion`, and Linux `areaRenderer.Idle()` / `Trim()` |
-| **Security Hardening & Official Updater** | `wincom.DLL` + `SetDefaultDllDirectories` + `sensitive_temp.go` + `update*.go` | All Windows system DLLs resolve via `wincom.DLL()` (absolute `System32` paths) plus startup `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` against CWE-427; updater exclusively uses direct official GitHub Releases HTTPS with mandatory fail-closed SHA-256 verification; sensitive temp files and cold-start leftovers are zero-wiped before removal |
+| **`winthumb` Streaming & Conditional Registration** | `tools/winthumb` (`aicsiy-thumb.dll`, `4.65 MiB`) | `ComStreamReader` (`AgileReference<IStream>` + STA fallback) operates via on-demand `Read + Seek`, eliminating 64 MiB eager full-file buffering; adds pure-Rust DDS **BC1–BC7 / BC6H** decoders, 9-format **Camera RAW** embedded preview extraction, and conditional Win10/LTSC registration for `.webp`, `.heic`, `.avif`, and `.jxl` when OS/Store decoders are absent (with live COM/WIC stub probing, orphaned CLSID recovery, `IInitializeWithFile` & `AppContainer (RX)` ACL) |
+| **Multi-OS Display ICC & GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** per-user/system-wide queries + `WM_DISPLAYCHANGE` watcher, macOS `purego` CoreGraphics, Linux `purego` X11 `_ICC_PROFILE` + `colord` fallback; full ICC v4 `mAB`/`mBA`/`mpet` float pipelines; on-demand GPU Display ICC 3D LUT (`SetDisplayICCLUT`) synced with `ThumbStore` ICC generations |
+| **Zero-Lock Watching & Fast Sorting** | `SHChangeNotifyRegister` + `LCMapStringEx` + lazy-LRU `ThumbStore` | Zero-handle-lock Windows Shell push notifications on local fixed/RAM volumes (skipping UNC/SMB shares); `LCMapStringEx` precomputed binary sort keys turn `O(N log N)` Win32 syscalls into pure-Go `bytes.Compare`; atomic-tick lazy LRU in `ThumbStore`; isolated `IShellItemImageFactory` cloud-placeholder STA pool with per-directory circuit breaker (3 timeouts → 30s cooldown) |
+| **macOS & Linux Local Patches** | `patches/mygo-hdr.patch` | Alongside Windows D3D11 FP16 HDR (20s cooldown revert to 8-bit SDR + TDR/sleep-wake/RDP recovery), `IDXGIDevice3::Trim()`, embedded DXBC, and `WM_QUERYENDSESSION`, adds macOS Metal & Linux OpenGL 16-bit UNORM/FP16 textures, GLSL/MSL hardware linear sampling, evictable texture sweeps, `SVG.ImageRegion`, and Linux `areaRenderer.Idle()` / `Trim()` |
+| **Security Hardening & Official Updater** | `wincom.DLL` + `SetDefaultDllDirectories` + `sensitive_temp.go` + `update*.go` | All Windows system DLLs resolve via `wincom.DLL()` (absolute `System32` paths) plus startup `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` against CWE-427; updater exclusively uses direct official GitHub Releases HTTPS with strict SHA-256 verification (aborts on mismatch); edited exports replace via sibling temp files and scrub stale EXIF `IFD1` thumbnails; sensitive temp files and cold-start leftovers are zero-wiped before removal |
 
 ## Building, Testing & Automation
 
 ### Prerequisites & Builds
 
-Requires **Go 1.27+** (`CGO_ENABLED=0`) on Windows 10/11 x64 for Tier-1 features. *(Tip: `testdata/samples/` contains ~140 MiB of real high-resolution RAW/HDR test images; use `git clone --depth=1` for a faster checkout.)*
+Requires **Go 1.27+** (`CGO_ENABLED=0`) on Windows 10/11 x64 for full native support. *(Tip: `testdata/samples/` contains ~140 MiB of real high-resolution RAW/HDR test images; use `git clone --depth=1` for a faster checkout.)*
 
 ```powershell
 # Windows Pure-Go Release Build (~20.77 MiB, FP16 HDR & 6 Precompiled Shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Optional pure-Rust companion DLLs (aicsiy-raw.dll 6.17 MiB & aicsiy-thumb.dll 4.65 MiB, OS/UCRT-only imports)
+# Optional pure-Rust extension DLLs (aicsiy-raw.dll 6.17 MiB & aicsiy-thumb.dll 4.65 MiB, OS/UCRT-only imports)
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch amd64
 
-# Windows ARM64 binary + optional ARM64 companion DLLs (self-contained gnullvm or MSVC)
+# Windows ARM64 binary + optional ARM64 extension DLLs (self-contained gnullvm or MSVC)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -TargetArch arm64
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch arm64 -RustTarget aarch64-pc-windows-gnullvm -SkipTests
 
@@ -177,9 +177,9 @@ $env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
 
 In PowerShell on Windows x64, set `ISCC_PATH` to your Inno Setup 7 compiler or pass `-IsccPath` to both scripts. Packaging emits the **amd64 and arm64 installers first** in `build/SHA256SUMS.txt`, followed by both portable ZIPs, binaries, and `THIRD-PARTY-NOTICES.txt`. It verifies PE machine headers (`0x8664` / `0xAA64`), `ProductVersion`, and the 30 MiB cap, and writes synced versions/hashes into `build/winget/` (rejecting unresolved placeholders). Inno Setup 7.1.1 uses `SetupArchitecture=x64` (native ARM64EC `islzma-Arm64EC.dll` on Windows 11 ARM64) with `ArchitecturesAllowed=arm64` / `ArchitecturesInstallIn64BitMode=arm64` (`MinVersion=10.0.22000`) for the ARM64 installer and `x64compatible` (`MinVersion=10.0.17763`) for x64. Omit `-RequireInstaller` / `-RequireArm64` for portable or amd64-only local builds.
 
-Run `./scripts/test-installer.ps1` in a Windows profile without an existing aicsiy installation or registration. It simulates a previous installation using the current binary and version `0.0.0`, upgrades silently, then checks the executable, companion DLLs, license files, 37 file associations, and uninstall cleanup.
+Run `./scripts/test-installer.ps1` in a Windows profile without an existing aicsiy installation or registration. It simulates a previous installation using the current binary and version `0.0.0`, upgrades silently, then checks the executable, extension DLLs, license files, 37 file associations, and uninstall cleanup.
 
-Select **Actions → Release → Run workflow** on GitHub to download and verify Inno Setup 7.1.1 x64, cross-build Windows amd64 & ARM64 companion DLLs (`aarch64-pc-windows-gnullvm`), run Windows tests, package both installers & both portable ZIPs, and upload the `aicsiy-windows` artifact. Pushing a `v*` tag matching the application version also builds macOS (`arm64`/`amd64` `.dmg` + `.tar.gz` via [`scripts/package-macos.sh`](../scripts/package-macos.sh) and [`packaging/macos/Info.plist.tmpl`](../packaging/macos/Info.plist.tmpl) with all 37 image + 11 archive `CFBundleDocumentTypes`, `UTImportedTypeDeclarations`, `/Applications` symlink, and `libaicsiy_raw.dylib`) and Linux (`ubuntu-latest` `amd64` & `ubuntu-24.04-arm` `arm64` `.AppImage` via SHA-256-verified `appimagetool` 1.9.1 + `.tar.gz` with `libaicsiy_raw.so`), appends all desktop hashes to `SHA256SUMS.txt`, renders bilingual release notes via [`scripts/release-notes.ps1`](../scripts/release-notes.ps1), and publishes the GitHub Release (installers listed first).
+Select **Actions → Release → Run workflow** on GitHub to download and verify Inno Setup 7.1.1 x64, cross-build Windows amd64 & ARM64 extension DLLs (`aarch64-pc-windows-gnullvm`), run Windows tests, package both installers & both portable ZIPs, and upload the `aicsiy-windows` artifact. Pushing a `v*` tag matching the application version also builds macOS (`arm64`/`amd64` `.dmg` + `.tar.gz` via [`scripts/package-macos.sh`](../scripts/package-macos.sh) and [`packaging/macos/Info.plist.tmpl`](../packaging/macos/Info.plist.tmpl) with all 37 image + 11 archive `CFBundleDocumentTypes`, `UTImportedTypeDeclarations`, `/Applications` symlink, and `libaicsiy_raw.dylib`) and Linux (`ubuntu-latest` `amd64` & `ubuntu-24.04-arm` `arm64` `.AppImage` via SHA-256-verified `appimagetool` 1.9.1 + `.tar.gz` with `libaicsiy_raw.so`), appends all desktop hashes to `SHA256SUMS.txt`, renders bilingual release notes via [`scripts/release-notes.ps1`](../scripts/release-notes.ps1), and publishes the GitHub Release (installers listed first).
 
 ### Versioning & Changelog Workflow
 

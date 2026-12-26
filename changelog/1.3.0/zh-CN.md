@@ -2,57 +2,57 @@
 
 # 1.3.0 - 2026-12-26
 
-本版本围绕 **原生画质与色彩引擎**、**双图对比与轻量图库/批处理工作流**、**120Hz 快编与 12 工具标注**、**桌面日用效率** 以及 **安全加固与底层性能** 进行了全面升级（详见[使用手册](../../docs/GUIDE.zh-CN.md)与[技术架构与开发指南](../../docs/DEVELOPMENT.zh-CN.md)）。
+本版本带来原生色彩与编解码升级、新版双图对比与图库批处理、快编与 12 工具标注增强、多平台打包适配以及稳定性与性能改进（详见[使用手册](../../docs/GUIDE.zh-CN.md)与[开发指南](../../docs/DEVELOPMENT.zh-CN.md)）。
 
 ## 新增
 
-- **双图对比升级（4 种布局与独立快捷键）**：在原有左右并排与卷帘叠图基础上，新增 **上下并排** 与 **像素差异热力图**（`Shift+D`，由新增预编译 GPU 着色器 `compareDiff` 零额外显存实时计算 `|A - B| × 4`）；新增 `ScopeCompare` 专属快捷键 `Q`（切焦点）、`X`（交换 A/B）、`W`（切布局）、`K`（切换同步缩放）与 `Shift+D`（差异热力图）。
-- **图库精简重构与多选批处理**：
-  - **单行顶栏与双下拉面板**：取消原双行图库工具栏，改为 40px 单行顶栏（左侧搜索框 + 数量，右侧精简为 `筛选 ▾`（类型筛选/缩略图大小/全选）与 `排序 ▾`（6 种排序含`拍摄时间`/`随机乱序`/重新打乱及升降序））；移除遮挡文件名的卡片悬浮提示。
+- **双图对比升级（4 种布局与专属快捷键）**：在左右并排与卷帘叠图基础上，新增**上下并排**与实时**像素差异热力图**（`Shift+D`，显示 `|A - B| × 4`）；新增对比模式专属快捷键 `Q`（切焦点）、`X`（交换 A/B）、`W`（切布局）、`K`（开关同步缩放）与 `Shift+D`（差异热力图）。
+- **精简图库与多选批处理**：
+  - **单行工具栏与下拉菜单**：取消原双行图库工具栏，精简为单行工具栏（左侧搜索框与数量，右侧为 `筛选 ▾` 与 `排序 ▾` 下拉菜单，涵盖类型筛选、缩略图大小、全选以及含`拍摄时间`/`随机乱序`在内的 6 种排序）；移除遮挡文件名的悬浮提示。
   - **筛选语法**：可与文件名搜索混用：`ext:cr3`、`ext:jpg,png`、`-ext:gif`、`type:raw`、`>4k`、`<1080p`、`w>2000`、`h>1000`。
-  - **多选批处理**：图库多选模式支持 **批量重命名**（`{name}` / `{n}` / `{n:03}` / `{date}` 模板、起始序号与实时预览）、**批量转码导出**（格式、品质、目标目录与剥离隐私元数据）、**批量移至回收站** 以及双图直达 **双图对比**。
-  - **移除重型冗余功能**：精简掉会话挑片（精选/淘汰/0–5 星级）、快捷分类归档（`M` / 1–9 目录）与 2×2 四图对比，保持软件轻量纯粹。
-- **快编调色、自定义预设、`.cube` 3D LUT、点修与 12 工具标注**：
-  - **调色与修图**：GPU 调色管线升级为 **8 色域 HSL**（补齐`紫`、`品红`）与 **16 项滑块**（新增`降噪`与`胶片颗粒`），支持点击滑块数值直接键入精确数字；新增 **自定义预设**（保存/重命名/删除/导入导出 `presets/*.json`，带 96×64 实时缩略图）、**`.cube` 3D LUT** 加载与强度调节、无损 **瑕疵点修画笔**（滚轮调半径）、**智能去白边（Smart Trim）** 以及面向像素画的 **邻近插值缩放**。
-  - **导出相框、水印与体积预估**：保存弹窗支持实时估算导出体积、单次格式/品质覆写、3 种 **EXIF 暗房/白边/极简相框**（自动排版相机与曝光参数）以及四角可调透明度 **文字水印**。
-  - **12 工具标注工作区（`A`）**：新增 **聚光灯（`G`）** 标注工具（圆角矩形 / 椭圆 + 周边暗化强度）、全部 **12 项 `ScopeAnnotate` 工具单键快捷键**、文字左/中/右对齐、序号自定义起始值、`Ctrl+D` 复制选中标注与方向键 `1px` / `Shift+方向键` `5px` 精细微调。
-- **看图阅读、像素分析与桌面工具**：
-  - **拆分重构的取色器与像素标尺（`Shift+I`）**：顶部居中胶囊拆分为两个独立工具——**取色器**（`11×11` 放大镜、精简两行色值卡、可点击 `HEX | RGB | HSL`、方向键 1px/10px 微调、`Enter`/点击复制）与**像素标尺**（无大放大镜遮挡、`Shift` 0°/45°/90° 吸附、端点拖拽、点击徽章复制、`清除`/`Backspace`/`Delete`）。两者均支持空格/中键拖动平移、滚轮缩放与右键退出。
-  - **双页漫画阅读模式（`3`）**：支持单页、双页（从左到右）与日漫双页（从右到左），跨页宽图自动单页居中显示并支持视口头部留白。
-  - **原生 WinRT OCR 与纯 Go 二维码识别**：Windows 10/11 下零 CGO 调用原生 `Windows.Media.Ocr.OcrEngine` 识别图中文字，并内置纯 Go 二维码解码器（支持 Version 1–10、任意旋转/透视与反色码，支持复制文本与一键打开链接）。
-  - **检查器与隐私元数据增强**：新增 **基础 EXIF 无损编辑弹窗**（原地无损编辑 JPEG / PNG / WebP / TIFF 的拍摄时间、描述、作者与版权）、**RGB 分量波（Parade）** 与直方图悬停灰阶读数、独立暗部/高光溢出提示、**GPS 拍摄海拔与在线地图跳转**（OpenStreetMap / Google Maps / 高德地图）、一键「剥离隐私元数据另存为…」、最近打开列表、动图 `0.25x–2.0x` 倍速与拆帧导出 PNG 序列，以及幻灯片随机播放与自动进入纯画布。
-- **HDR / 专业编解码与多平台扩展**：
-  - **UltraHDR JPEG 与 Apple HDR HEIC**：完整解析 ISO/IEC 21496-1 APP2、Google UltraHDR v1 XMP（`hdrgm:*`）与 Apple HDR Gain-Map（`urn:com:apple:photo:2020:aux:hdrgainmap`），结合显示器真实 HDR 余量（`DisplayHeadroom`）在 FP16 交换链中动态融合。
-  - **OpenEXR / PSD / BigTIFF**：OpenEXR 新增纯 Go **PIZ**、**B44 / B44A** 与 **DWAA / DWAB** 解压；PSD/PSB 支持 32 位浮点 HDR、白底预乘反去底、无「最大兼容性」合层时通过 `Lr16` 与可见图层合成回退；TIFF 新增 64 位 **BigTIFF（`0x002B`）** 多页与 EXIF/ICC 解析。
-  - **RAW ABI v4 与跨平台 `purego` 加速**：`aicsiy-raw.dll` 升级至 **ABI v4**（可复用句柄、原子取消令牌、L2 分块 AVX2 **RCD** 去马赛克、富士 **X-Trans Markesteijn** 1-pass/3-pass 与 6×6 半尺寸超像素、DNG `OpcodeList2` GainMap 暗角矫正、`ProfileHueSatMapData1/2` 双光源查找表、`ProfileToneCurve`、Adobe RGB 输出色域及可选禁用自动提亮/5×5 YCbCr 色度降噪）；macOS / Linux 新增零 CGO `purego` 动态加载 `libaicsiy_raw.{dylib,so}`。
-  - **纯 Go 有损 WebP 与全能 HDR 导出**：内置纯 Go 有损 **VP8** 编码器（品质 `<100` 走 VP8，品质 `100` 或无损模式走 **VP8L**）；新增 10-bit BT.2020/PQ HDR **HEIC** / **AVIF**、无损 BT.2100/PQ **JXL** 与 `cLLI`/`mDCV` 亮度元数据保留，以及 16→8 位导出 4×4 Bayer 有序抖动。
-  - **真无损 JPEG 8×8 DCT 旋转与翻转**：对 MCU 对齐的 Baseline JPEG 直接执行无损 8×8 DCT 系数转置与符号翻转（归零 EXIF Orientation 为 `1` 并支持同步剥离 EXIF），非对齐/渐进式 JPEG 自动安全回退至 EXIF 方向标签改写。
-  - **嵌套压缩包与多编码识别**：支持透明展开压缩包内嵌的子压缩包（最深 2 层，带严格防炸弹配额与加密包 AES-256-GCM 密文溢出缓存）；新增 CJK 联合投票文件名编码自动识别与设置项手动覆盖（`自动` / `UTF-8` / `GB18030` / `Shift-JIS` / `Big5` / `EUC-KR` / `CP437`），并支持在设置中自定义 7-Zip / NanaZip CLI 路径。
-  - **多平台实时 ICC 与 ICC v4.3/v4.4 完整管线**：新增 macOS（零 CGO `purego` CoreGraphics）与 Linux（`purego` X11 `_ICC_PROFILE` + `colord` 回退）显示器 ICC 读取，Windows 升级至 **WCS** 按用户/系统级配置查询与 `WM_DISPLAYCHANGE` 实时监听；`internal/radiance` 补全 ICC v4 `mAB`/`mBA` 与浮点 `mpet`（`multiProcessElementsType`）管线，并新增受守卫的 **GPU 显示器 ICC 3D LUT** 着色器直出通道。
-  - **Windows on ARM64 原生安装包与运行时**：补齐 `windows/arm64` 一等打包（`aicsiy-v*-windows-arm64-setup.exe` 与便携 ZIP），随附原生 ARM64 `aicsiy.exe`、`aicsiy-raw.dll` 与 `aicsiy-thumb.dll`（CI 采用自包含 `aarch64-pc-windows-gnullvm` 交叉构建）；修复 Inno Setup 7.1.1 为 `SetupArchitecture=x64` + `ArchitecturesAllowed=arm64` / `ArchitecturesInstallIn64BitMode=arm64`（`MinVersion=10.0.22000`），支持从模拟 x64 版无缝原地迁移，Winget `arm64` 声明 `MinimumOSVersion: 10.0.22000.0`，补齐 `KEY_WOW64_64KEY`、`WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP` 与 `test-installer.ps1 -StaticOnly`。
-  - **macOS / Linux 零 CGO 原生桌面适配**：新增 Apple Vision（`purego/objc`）/ `tesseract` OCR、多屏壁纸（`CoreGraphics` + `osascript` / `xrandr` + GNOME/Cinnamon/MATE/KDE/XFCE/Hyprland/Sway/`feh`/`nitrogen`）、CUPS `lp` 打印、AppleScript 打开方式选择器 / `gio`·`xdg-open`、`kqueue` 与 `inotify+epoll` 目录推送监听、`0600` 权限 Unix 套接字单实例 IPC、`.icloud` 占位检测、Linux `.desktop`（适配 `$APPIMAGE`）/ macOS `.app` 集成、系统深色模式探测（`AppleInterfaceStyle` / XDG Portal·`gsettings`·`GTK_THEME`）、macOS `⌘ Command` 快捷键别名与符号（含 `Alt+` → `⌥`）、按平台适配界面文案与设置项（含 GNOME 左侧窗控去重与 Unix `7zz`/`7z` 提示）、`$APPIMAGE` 自重启路径、`SIGTERM` 优雅清理、macOS 程序坞图标与 `OnActivate` 唤醒恢复、`OnOpenFile` 突发多文件合并打开、统一打包脚本 `scripts/package-macos.sh` 与 `packaging/macos/Info.plist.tmpl`（完整声明 37 种图像 + 11 种压缩包 `CFBundleDocumentTypes` 与 `UTImportedTypeDeclarations`、DMG `/Applications` 软链、`LSMinimumSystemVersion` `13.0`），并在发行流水线打包 `libaicsiy_raw.{dylib,so}`（附第三方许可声明）及经 SHA-256 校验的 `appimagetool` 1.9.1 `.AppImage`（`amd64` 与 `arm64`）。
+  - **多选批处理**：支持**批量重命名**（`{name}` / `{n}` / `{n:03}` / `{date}` 模板、起始序号与实时预览）、**批量转码导出**（格式、品质、输出目录与剥离隐私元数据）、**批量移至回收站**以及选中 2 张直接进入**双图对比**。
+  - **移除冗余重功能**：移除会话挑片（精选/淘汰/星级）、快捷分类归档（`M` / 1–9）与四图对比，保持轻量简洁。
+- **快编、自定义预设、`.cube` 3D LUT、瑕疵点修与 12 工具标注**：
+  - **调色与修图**：升级为 **8 色域 HSL**（补齐`紫`、`品红`）与 **16 项滑块**（新增`降噪`与`胶片颗粒`），点击数值可直接键入精确数字；新增**自定义预设**（保存/重命名/删除/导入导出，带缩略图预览）、**`.cube` 3D LUT** 加载与强度调节、无损**点修**画笔（滚轮调半径）、**智能去白边**与**邻近插值**像素画缩放。
+  - **导出相框、水印与体积预估**：保存弹窗新增实时导出体积预估、单次格式/品质覆盖、3 种 **EXIF 相框**（`暗房黑边` / `画廊白边` / `极简底栏`）与四角可调透明度**文字水印**。
+  - **标注（`A`）**：新增**聚光灯（`G`）**（圆角矩形 / 椭圆与可调周边暗化）、12 项标注工具单键切换、文字左/中/右对齐、序号自定义起始值、`Ctrl+D` 复制图层及方向键 `1px` / `Shift+方向键` `5px` 微调。
+- **阅读、测量与桌面工具**：
+  - **取色器与像素标尺（`Shift+I`）**：拆分为顶部可切换的两个独立工具——**取色**（`11×11` 放大镜、两行色值卡、可点切 `HEX | RGB | HSL`、方向键 1px/10px 微调、点击或 `Enter` 复制）与**标尺**（无放大镜遮挡、`Shift` 0°/45°/90° 吸附、端点拖拽、点击徽章复制、`清除`/`Backspace`/`Delete`）。两者均支持空格/中键拖动平移、滚轮缩放与右键退出。
+  - **双页漫画阅读（`3`）**：支持单页、双页（从左到右）与日漫双页（从右到左），跨页宽图自动单页居中。
+  - **系统 OCR 与二维码识别**：Windows 10/11 原生文字识别与内置二维码解码器（支持 Version 1–10、旋转/透视与反色码，支持复制与打开链接）。
+  - **照片信息与隐私功能**：新增原地无损**基础 EXIF 编辑**（JPEG / PNG / WebP / TIFF 的拍摄时间、描述、作者、版权）、**RGB 分量波**与直方图悬停灰阶读数、暗部/高光独立溢出提示、**GPS 海拔与地图跳转**（OpenStreetMap / Google Maps / 高德地图）、一键「剥离隐私元数据另存为…」、最近打开记录、动图 `0.25x–2.0x` 倍速与拆帧导出 PNG，以及幻灯片随机播放与自动进入纯画布。
+- **HDR、专业格式与多平台支持**：
+  - **UltraHDR JPEG 与 Apple HDR HEIC**：完整解析并按显示器实时 HDR 亮度余量融合呈现 UltraHDR JPEG、Apple HDR HEIC 与 Gain-Map AVIF。
+  - **OpenEXR / PSD / BigTIFF**：OpenEXR 新增 PIZ、B44/B44A 与 DWAA/DWAB 解压；PSD/PSB 支持 32 位浮点 HDR、消除白底边缘杂色以及缺少合成预览时尝试合成可见图层；TIFF 支持 64 位 BigTIFF 多页与 EXIF/ICC 解析。
+  - **高速 RAW 解码扩展升级**：Windows `aicsiy-raw.dll` 升级为更快的复用解码管线（支持原子取消、RCD 与富士 X-Trans 去马赛克、DNG 暗角矫正与色调曲线、Adobe RGB 输出及可选色度降噪）；macOS 与 Linux 新增动态加载 `libaicsiy_raw.{dylib,so}` 支持。
+  - **双模式 WebP 与全格式 HDR 导出**：内置纯 Go 有损 **VP8** 编码器（品质 `<100` 走 VP8，`100` 或无损模式走 **VP8L**）；支持 10 位 HDR HEIC / AVIF、无损 HDR JXL 导出与亮度元数据保留，16 位转 8 位导出时加入有序抖动减少色带。
+  - **无损 JPEG 旋转与翻转**：对块对齐的基准 JPEG 直接无损旋转/翻转并归零方向标记；非对齐或渐进式 JPEG 自动回退至改写方向标记。
+  - **嵌套压缩包与编码识别**：支持展开最深 2 层的嵌套压缩包（含大小/数量上限与加密缓存保护）；新增中/日/韩文件名编码自动识别与设置项手动覆盖（`自动检测` / `UTF-8` / `GB18030` / `Shift-JIS` / `Big5` / `EUC-KR` / `CP437`），并支持自定义 7-Zip / NanaZip 路径。
+  - **多平台实时 ICC 色彩管理**：Windows、macOS 与 Linux 均支持读取当前显示器 ICC 实时校色（含 ICC v4 浮点管线与 GPU 硬件加速色彩校准）。
+  - **Windows ARM64 原生安装包**：新增 `aicsiy-v*-windows-arm64-setup.exe` 与 ARM64 便携 ZIP（Windows 11 on ARM `10.0.22000+`），随附原生 ARM64 主程序与扩展 DLL，可从模拟 x64 版无缝原地迁移，并补齐注册表 64 位视图与禁止 HTTPS 降级重定向保护。
+  - **macOS 与 Linux 桌面适配**：补齐 macOS Apple Vision / Linux `tesseract` OCR、多屏壁纸、CUPS 打印、目录变化监听、单实例通信、`.icloud` 占位提示、深浅色外观探测、`⌘ Command` 快捷键符号（含 `Alt+` → `⌥`）、按平台适配设置文案、macOS 程序坞图标与关窗隐藏/点击程序坞恢复、连续打开多文件自动合并弹窗，以及统一 macOS 打包（`.dmg` / `.tar.gz`，声明全部 37 种图像 + 11 种压缩包格式、最低系统版本 macOS 13.0）与 Linux `.AppImage` / `.tar.gz`（含完整 29 项 MIME `.desktop` 集成与可选 RAW 扩展库）。
 
 ## 变更
 
-- **安装包调整为首选推荐**：在双语 README、使用手册、开发指南、GitHub Release 正文（`scripts/release-notes.ps1`）、Release 附件顺序与 `SHA256SUMS.txt` 中将 **Windows x64 安装包**（`aicsiy-v*-windows-amd64-setup.exe`）与 **Windows ARM64 安装包**（`aicsiy-v*-windows-arm64-setup.exe`）置于首位并标为推荐，便携版 ZIP 调整为免安装备选。
-- **收口为官方 GitHub Releases HTTPS 直连更新**：移除第三方镜像下载渠道与相关设置界面，统一仅从官方 GitHub Releases HTTPS 直连检查与下载，强制执行 fail-closed SHA-256 完整性校验（支持 `api.github.com` 官方摘要与 `SHA256SUMS.txt`）。
-- **Windows 安全加固与敏感临时文件清理**：所有 Windows 系统 DLL 加载统一经 `wincom.DLL()` 锁定 `System32` 绝对路径，并在启动阶段调用 `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 防范 CWE-427 DLL 搜索路径劫持；新增敏感临时文件注册与退出前覆零擦除清理机制（覆盖加密压缩包临时打印/剪贴板 PNG 与冷启动残留清理）。
-- **`aicsiy-thumb.dll` 流式重构与 Win10 / LTSC 补位**：改为按需 `Read + Seek` 流式读取（`ComStreamReader` + `AgileReference<IStream>`），消除 64 MiB 全文件预缓冲，支持超大 PSD/EXR/DDS/KRA/RAW；新增纯 Rust DDS **BC1–BC7 / BC6H** 块解码、9 种相机 **RAW** 嵌入式预览提取，以及 Win10 / LTSC 缺失系统解码器时的 `.webp` / `.heic` / `.avif` / `.jxl` 条件自动补位。
-- **快捷键体系精简至 72 项与副键治理**：移除挑片与快捷归档快捷键后，注册主快捷键共 **72 项**（覆盖 `ScopeGlobal`、`ScopeInspect`、`ScopeCompare`、`ScopeEditing`、`ScopeCrop` 与 `ScopeAnnotate` 六大作用域——其中 **60 项** 在「设置 → 快捷键」中可自定义，另有 **12 项** `ScopeAnnotate` 标注工具键，并附 **13 项** 内置常用副键）；设置中心新增可折叠「常用副键（第二绑定）」开关及冲突让位提示。
-- **底部居中单槽位克制 HUD 提示**：改为单槽位微胶囊（普通操作提示 `1.6s` 自动消失且点击穿透、错误提示 `5s` 可点击复制与关闭，零堆叠），并大幅精简开关切换、边界翻页、撤销/重做等噪音通知。
-- **交互与界面打磨**：缩放弹出层新增「适应高度」档位与自定义 `%` 输入；图库在中等桌面宽度下将排序控制条收拢进工具栏；导出修改后的图片自动清除 EXIF 内嵌未编辑缩略图（`IFD1`）以防隐私残留。
+- **安装包设为首选推荐**：在双语 README、手册、Release 正文、附件顺序与校验文件中将 Windows x64 与 ARM64 安装包排在便携版之前作为首选推荐。
+- **统一使用官方 GitHub Releases 直连更新**：移除第三方镜像渠道，仅通过官方 GitHub Releases HTTPS 检查与下载，并在下载后强制校验 SHA-256（校验失败即中止）。
+- **Windows 安全加固与敏感临时文件清理**：所有系统 DLL 加载锁定 `System32` 绝对路径并收紧默认搜索路径，降低便携版被劫持风险；加密压缩包打印或复制产生的临时文件会在程序退出前彻底清除。
+- **资源管理器缩略图扩展重构**：`aicsiy-thumb.dll` 改为按需流式读取，移除 64 MiB 整文件预读，更好支持超大 PSD/EXR/DDS/KRA/RAW；新增 DDS BC1–BC7/BC6H、9 种 RAW 内嵌预览，以及 Win10 / LTSC 系统缺少解码器时对 WebP / HEIC / AVIF / JXL 自动接管。
+- **快捷键精简至 72 项**：移除挑片与归档键位后共注册 **72 项**主快捷键（60 项可在设置中直接自定义，12 项标注工具键可在配置文件中修改，另附 13 项常用副键），并新增常用副键开关与冲突让位提示。
+- **简洁底部提示**：改为底部居中不堆叠提示（普通提示约 `1.6s` 自动消失且不挡点击，错误提示约 `5s` 可点击复制与关闭），精简开关切换与边界翻页等冗余提示。
+- **界面细节打磨**：缩放菜单新增「适应高度」与自定义 `%` 输入；图库排序在中等窗口宽度下收拢进工具栏；导出修改后的图片自动清除过时的旧内嵌缩略图以防隐私残留。
 
 ## 修复
 
-- **RAW 加载活锁与资源回收**：修复快速翻阅 RAW 时的 `RingCache` 活锁与取消竞态、D3D11 HDR/补丁技术债与跨平台纹理释放边缘问题。
-- **对比与界面交互修复**：修复双图对比路由、焦点槽位同步、滚轮缩放弹出层焦点与触控板惯性边界、文件重命名/删除同步以及幻灯片末张提示。
-- **图库与缩略图一致性**：修复切换显示器 ICC 配置时 `ThumbStore` 缩略图未同步刷新的问题，并隔离云端占位缩略图与本地缓存 STA 线程池（新增同目录连续超时熔断器，避免断网云盘/SMB 饿死本地缩略图）。
-- **核心与界面稳定性审计修复**：修复 ICC/LUT/JXL 钳位 `NaN` 传播 panic（`clamp01F`、`parseICCTRCWithMode`、`clamp01F32`）与视口/对比 `NaN`/`Inf` 防护；修复 tar 总量、HEIC/AVIF `iloc`、`IFD1` 与 TIFF EXIF 整数溢出越界风险；修复 SVG `vectorBitmap`/`DrawVectorRegionWith` 数据竞态；修复重命名/删除残留 `pageDims`/`animatedPaths`/`filterCache` 及损坏 `settings.json` 部分字段泄漏；修复顶底栏自动隐藏与图库快捷键缺失弹窗守卫、框选取消泄漏、对比/壁纸空指针防护、加密压缩包剪贴板敏感标记与保存体积预估缓存键缺失问题。
-- **位图释放竞态、像素检查器与发版前加固**：在 `patches/mygo-hdr.patch` 中为 `Image.Pixels()` 添加互斥锁与 `disposed` 原子守卫，并配合 `internal/raster` 像素快照避免释放竞态；`pixel_inspector.go` 改为调用 `disposeBitmapIfSupported` 恢复未打补丁构建兼容性，并对 `sampleValid`/`srcImg` 读写补齐互斥锁保护；统一 `raw_accel_windows.go` 使用 `wincom.DLL()`，修复 `PixelRulerHint` 及无用 i18n 键位，为 `scripts/patch_mygo.go` 的 `replace` 路径加上引号，修复裁剪面板「智能去白边」按钮重叠分隔线问题，切换设置分类时重置滚动位置，精简双图对比检查器「格式」行色彩空间名称，并将 macOS `OpenDefaultAppsSettings` 改为刷新 Launch Services 并在访达中定位 `.app` 包。
+- **RAW 加载与资源释放**：修复快速翻阅 RAW 时的加载卡顿、取消竞态以及跨平台纹理释放边缘问题。
+- **对比与交互细节**：修复双图对比焦点同步、缩放弹出层焦点与触控板惯性边界、文件重命名/删除同步以及幻灯片末张提示。
+- **缩略图色彩与云盘隔离**：修复切换显示器 ICC 后缩略图未同步刷新的问题，并隔离云端占位文件预览加载，避免断网云盘或网络目录阻塞本地缩略图。
+- **稳定性与边界安全修复**：修复 ICC/LUT/JXL 非法浮点值与视口异常坐标导致的崩溃风险；修复 tar、HEIC/AVIF、TIFF/EXIF 长度边界检查；修复 SVG 区域渲染竞态；修复重命名/删除后残留的缓存状态及损坏配置文件时的字段泄漏；修复工具栏自动隐藏与图库弹窗守卫、框选取消泄漏、对比/壁纸空引用防护、加密压缩包剪贴板标记与保存体积预估缓存问题。
+- **发版前专项修复**：修复位图释放竞态与未打补丁构建兼容性；修复取色/标尺界面文案与多处多余翻译项；修复裁剪面板「智能去白边」按钮重叠分隔线问题；切换设置分类时重置滚动位置；精简双图对比信息栏的格式描述；改进 macOS 下应用注册刷新与访达定位行为；为多文件合并打开补齐关闭状态防护，为取色器全分辨率解码增加切换取消避免旧结果覆盖，防止纯画布模式下误触取色器快捷键，限制自定义 RAW 库路径必须为绝对路径，并校验 macOS 打包脚本的架构参数。
 
 ## 性能与维护
 
-- **按需 Fit 代理降堆与异步瓦片管线**：`RingCache` 启用 `PrimaryFitOnDemand`，大尺寸静态 SDR 图像（`>4.5MP`）在 Fit 浏览下优先按屏幕尺寸解码 `FitProxy`（覆及 PSD / TIFF / BigTIFF / HEIC / AVIF / JXL / WIC，并在 macOS/Linux 上提供纯 Go JPEG/BMP 回退），仅在放大、编辑或像素取色时按需升级全分辨率 `L0`；新增超大栅格后台单工人异步切块、零重复解析的 SVG 区域瓦片缓存（`SVG.ImageRegion`）、HDR 线性光 Mipmap 与受守卫的 GPU 可驱逐显存回收（`DropOnUploadEvictable`）。
-- **零锁目录监听与排序提速**：Windows 目录监听升级为基于 `SHChangeNotifyRegister` 的零句柄占用推送模式（自动跳过 UNC/SMB 网络盘）；目录排序改用 `LCMapStringEx` 预计算二进制排序键，将 `O(N log N)` 次 Win32 系统调用降为纯 Go `bytes.Compare`；`ThumbStore` 升级为原子时间戳惰性 LRU，降低高频读取锁竞争。
-- **6 套预编译着色器与跨平台补丁**：`scripts/gen_shaders.go` 同步生成全部 **6 套** 预编译着色器（新增 `compareDiff`，压缩 DXBC 总计 `55.5 KiB`）及跨平台 parity 测试；`patches/mygo-hdr.patch` 同步补齐 macOS Metal 与 Linux OpenGL 的 16-bit/FP16 纹理、GLSL/MSL 硬件线性采样、可驱逐纹理回收与 `Trim()`/`Idle()` 支持。
-- **产物体积与自动化验证**：Windows x64 发行构建 `aicsiy.exe` 为 **`20.77 MiB`**（仍远低于 30 MiB 体积红线），纯 Rust 伴随库 `aicsiy-raw.dll`（ABI v4）为 **`6.17 MiB`**、`aicsiy-thumb.dll`（流式 + BC1–BC7/BC6H + RAW + Win10/LTSC 补位）为 **`4.65 MiB`**；新增覆盖 Wave 1–3 全链路的单元测试、集成测试与 21 张最新 D3D11 无头截图刷新。
+- **大图按需解码与异步瓦片**：打开大尺寸静态图（`>4.5MP`）时先按窗口尺寸解码以显著降低内存占用，仅在放大、编辑或取色时再加载全分辨率原图（macOS/Linux 同步支持 JPEG/BMP 回退）；新增大图与 SVG 后台异步分块渲染、HDR 线性缩放缓存以及空闲显存自动回收。
+- **目录监听与排序提速**：Windows 下改用不占用文件夹句柄的系统推送监听（自动跳过网络共享盘）；目录排序预计算比较键减少系统调用；缩略图缓存降低高频读取时的锁竞争。
+- **预编译着色器与跨平台图形补丁**：同步预编译全部 **6 套**着色器（新增差异热力图着色器，压缩字节码共 `55.5 KiB`）；补齐 macOS Metal 与 Linux OpenGL 的高精度纹理、硬件线性采样与资源回收支持。
+- **体积与验证**：Windows x64 `aicsiy.exe` 为 **`20.77 MiB`**（低于 30 MiB 体积上限），`aicsiy-raw.dll` 为 **`6.17 MiB`**，`aicsiy-thumb.dll` 为 **`4.65 MiB`**；补齐单元/集成测试并刷新全部 21 张实机渲染截图。

@@ -4,7 +4,7 @@
 
 [授权声明](#开源与免费商用授权声明-license-summary) · [28 种格式明细](#全-28-种格式样张明细与来源溯源) · [兼容测试](#运行自动化格式兼容测试)
 
-本目录收录了覆盖 `aicsiy` 全部 **28 种主力图像格式家族**（`L1` 基础光栅/矢量/动图、`L2` 新世代高压缩编码、`L3` 专业图形与生产力工程格式、`L4` 九大相机厂商原生 RAW 原片）的真实高分辨率测试素材，供自动化解码回归测试（[`internal/decoder/samples_compat_test.go`](../../internal/decoder/samples_compat_test.go)）与 UI 交互/渲染基准验证直接复用。
+本目录收录了覆盖 `aicsiy` 全部 **28 种主要图像格式家族**（基础光栅/矢量/动图、现代高压缩编码、专业图形与工程格式、九大相机厂商原生 RAW 原片）的真实高分辨率测试素材，供自动化解码回归测试（[`internal/decoder/samples_compat_test.go`](../../internal/decoder/samples_compat_test.go)）与 UI 交互/渲染基准验证直接复用。
 
 > **格式统计口径说明**：本测试集按 **28 种主要格式家族**组织；而在完整支持列表（包含同族多扩展名如 `.jpg/.jpeg/.jpe/.jfif`、`.bmp/.dib`、`.ico/.cur`、`.jxr/.wdp/.hdp` 等）下，`aicsiy` 共原生支持 **37 种查看扩展名**与 **11 种导出格式**，详见 [支持格式与 HDR](../../docs/GUIDE.zh-CN.md#支持格式与-hdr) / [Formats, RAW and HDR](../../docs/GUIDE.md#formats-raw-and-hdr)。
 
@@ -22,7 +22,7 @@
 
 ## 全 28 种格式样张明细与来源溯源
 
-### L1 — 核心日常光栅、矢量与多帧动图 (8 种)
+### 核心日常光栅、矢量与多帧动图 (8 种)
 
 | 文件名 | 格式 / 容器 | 解码分辨率 | 体积 | 许可协议 | 上游来源与原始文件链接 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -35,7 +35,7 @@
 | `07_optical_fiber_modes.gif` | 动画 GIF (`.gif`) | `600 × 386` (多帧动图) | 2,662 KB | CC0 1.0 | [Wikimedia Commons — *Optical fibres modes vs wavelength.gif*](https://commons.wikimedia.org/wiki/File:Optical_fibres_modes_vs_wavelength.gif) |
 | `08_pluto_rotation_nasa.apng` | 动画 PNG (`.apng`) | `720 × 720` (多帧动图) | 3,885 KB | Public Domain | [Wikimedia Commons — *Animated rotation of Pluto.png* (NASA / ESA / SwRI)](https://commons.wikimedia.org/wiki/File:Animated_rotation_of_Pluto.png) |
 
-### L2 — 新世代高压缩率图像编码 (4 种)
+### 现代高压缩率图像编码 (4 种)
 
 | 文件名 | 格式 / 容器 | 解码分辨率 | 体积 | 许可协议 | 上游来源与原始文件链接 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -44,7 +44,7 @@
 | `11_sunset_mountains.heif` | HEIF (`.heif`) | `2048 × 1370` | 1,143 KB | CC0 1.0 | [Wikimedia Commons — *Sunset in the mountains (Unsplash)*](https://commons.wikimedia.org/wiki/File:Sunset_in_the_mountains_(Unsplash).jpg)（HEVC `.heif` 扩展容器） |
 | `12_forest_clearing_aerial.jxl` | JPEG XL (`.jxl`) | `2048 × 1150` | 565 KB | CC0 1.0 | [Wikimedia Commons — *Forest clearing from above 1 (Unsplash)*](https://commons.wikimedia.org/wiki/File:Forest_clearing_from_above_1_(Unsplash).jpg)（ISO/IEC 18181 VarDCT） |
 
-### L3 — 专业图形、游戏纹理与桌面工程格式 (7 种)
+### 专业图形、游戏纹理与桌面工程格式 (7 种)
 
 | 文件名 | 格式 / 容器 | 解码分辨率 | 体积 | 许可协议 | 上游来源与原始文件链接 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -56,7 +56,7 @@
 | `18_mailboxes_krita_doc.kra` | Krita 工程文档 (`.kra`) | `1600 × 1060` | 2,467 KB | CC0 1.0 | [Wikimedia Commons — *Mailboxes - A Numbers Game (Unsplash)*](https://commons.wikimedia.org/wiki/File:Mailboxes_-_A_Numbers_Game_(Unsplash).jpg)（标准 Krita 2.0 ZIP 工程归档） |
 | `19_ocean_city_pier_wic.jxr` | JPEG XR / HD Photo (`.jxr`) | `2400 × 1600` | 279 KB | CC0 1.0 | [Wikimedia Commons — *Ocean City, United States (Unsplash QELYdk58wOo)*](https://commons.wikimedia.org/wiki/File:Ocean_City,_United_States_(Unsplash_QELYdk58wOo).jpg)（Windows WIC `WmpBitmapEncoder` 原生编码） |
 
-### L4 — 九大相机品牌原生实拍 Camera RAW 原片 (9 种)
+### 九大相机品牌原生实拍 Camera RAW 原片 (9 种)
 
 全部 9 个相机 RAW 原片均直接采自开源摄影社区 **[raw.pixls.us](https://raw.pixls.us/)** 公共样张档案库，采用 **[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)** 公共领域献词发布，保留完整的传感器原始数据、内嵌高清预览流及原始机身/镜头 EXIF 元数据：
 
