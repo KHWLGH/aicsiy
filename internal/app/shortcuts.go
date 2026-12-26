@@ -13,33 +13,33 @@ type ShortcutID string
 
 const (
 	// Group 1: Viewing & Stage
-	ShortcutPrevImage     ShortcutID = "prev_image"
-	ShortcutNextImage     ShortcutID = "next_image"
-	ShortcutFitStage      ShortcutID = "fit_stage"
-	ShortcutActualSize    ShortcutID = "actual_size"
-	ShortcutFitWidth      ShortcutID = "fit_width"
-	ShortcutLockZoom      ShortcutID = "lock_zoom"
-	ShortcutAlphaGridMode ShortcutID = "alpha_grid_mode"
-	ShortcutZoomIn        ShortcutID = "zoom_in"
-	ShortcutZoomOut       ShortcutID = "zoom_out"
-	ShortcutPureCanvas    ShortcutID = "pure_canvas"
-	ShortcutFullscreen    ShortcutID = "fullscreen"
-	ShortcutInspector     ShortcutID = "inspector"
-	ShortcutFilmstrip     ShortcutID = "filmstrip"
-	ShortcutPin           ShortcutID = "pin"
-	ShortcutPixelZoom     ShortcutID = "pixel_zoom"
-	ShortcutCycleBackdrop ShortcutID = "cycle_backdrop"
-	ShortcutTrashFile     ShortcutID = "trash_file"
-	ShortcutPermDelete    ShortcutID = "perm_delete"
-	ShortcutGallery       ShortcutID = "gallery"
-	ShortcutDualCompare   ShortcutID = "dual_compare"
-	ShortcutCompareFocus  ShortcutID = "compare_focus"
-	ShortcutCompareSwap   ShortcutID = "compare_swap"
-	ShortcutCompareLayout ShortcutID = "compare_layout"
-	ShortcutCompareSync   ShortcutID = "compare_sync"
-	ShortcutSlideshow     ShortcutID = "slideshow"
-	ShortcutRenameFile    ShortcutID = "rename_file"
-	ShortcutRefresh       ShortcutID = "refresh"
+	ShortcutPrevImage      ShortcutID = "prev_image"
+	ShortcutNextImage      ShortcutID = "next_image"
+	ShortcutFitStage       ShortcutID = "fit_stage"
+	ShortcutActualSize     ShortcutID = "actual_size"
+	ShortcutFitWidth       ShortcutID = "fit_width"
+	ShortcutLockZoom       ShortcutID = "lock_zoom"
+	ShortcutAlphaGridMode  ShortcutID = "alpha_grid_mode"
+	ShortcutZoomIn         ShortcutID = "zoom_in"
+	ShortcutZoomOut        ShortcutID = "zoom_out"
+	ShortcutPureCanvas     ShortcutID = "pure_canvas"
+	ShortcutFullscreen     ShortcutID = "fullscreen"
+	ShortcutInspector      ShortcutID = "inspector"
+	ShortcutFilmstrip      ShortcutID = "filmstrip"
+	ShortcutPin            ShortcutID = "pin"
+	ShortcutPixelZoom      ShortcutID = "pixel_zoom"
+	ShortcutCycleBackdrop  ShortcutID = "cycle_backdrop"
+	ShortcutTrashFile      ShortcutID = "trash_file"
+	ShortcutPermDelete     ShortcutID = "perm_delete"
+	ShortcutGallery        ShortcutID = "gallery"
+	ShortcutDualCompare    ShortcutID = "dual_compare"
+	ShortcutCompareFocus   ShortcutID = "compare_focus"
+	ShortcutCompareSwap    ShortcutID = "compare_swap"
+	ShortcutCompareLayout  ShortcutID = "compare_layout"
+	ShortcutCompareSync    ShortcutID = "compare_sync"
+	ShortcutSlideshow      ShortcutID = "slideshow"
+	ShortcutRenameFile     ShortcutID = "rename_file"
+	ShortcutRefresh        ShortcutID = "refresh"
 	ShortcutTogglePlay     ShortcutID = "toggle_play"
 	ShortcutPrevFrame      ShortcutID = "prev_frame"
 	ShortcutNextFrame      ShortcutID = "next_frame"
@@ -650,6 +650,10 @@ var allShortcutAliases = func() []ShortcutAliasDef {
 		{ShortcutInspector, "Alt+Enter", ScopeGlobal},
 		{ShortcutRedo, "Mod+Shift+Z", ScopeEditing},
 		{ShortcutFitStage, "F", ScopeGlobal},
+		{ShortcutZoomIn, "Mod+Equal", ScopeGlobal},
+		{ShortcutZoomIn, "Mod+Shift+Equal", ScopeGlobal},
+		{ShortcutZoomIn, "Shift+Equal", ScopeGlobal},
+		{ShortcutZoomOut, "Mod+Minus", ScopeGlobal},
 		{ShortcutPrevImage, "A", ScopeInspect},
 		{ShortcutPrevImage, "PageUp", ScopeInspect},
 		{ShortcutPrevImage, "MouseBack", ScopeInspect},

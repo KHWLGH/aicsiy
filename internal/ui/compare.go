@@ -1045,7 +1045,7 @@ func (a *AppUI) buildCompareSideBySideView(
 					Children(func() {
 						myui.Icon(c, IconCompare).Size(28, 28).TextColor(ColorTextMuted)
 						myui.Text(c, tr.CompareEmptyTitle).FontSize(14).FontWeight(600).TextColor(ColorTextPrimary).TextAlign(myui.Center)
-						myui.Text(c, tr.CompareEmptyHint).FontSize(11.5).TextColor(ColorTextMuted).TextAlign(myui.Center)
+						myui.Text(c, formatPlatformShortcutText(tr.CompareEmptyHint)).FontSize(11.5).TextColor(ColorTextMuted).TextAlign(myui.Center)
 						myui.Row(c).Margin(6, 0, 0, 0).Gap(8).AlignItems(myui.Center).Children(func() {
 							pickBtn := myui.Row(c.Key("cmp-pick-b")).
 								Height(32).Padding(0, 14).Gap(6).AlignItems(myui.Center).
@@ -2080,6 +2080,7 @@ func (a *AppUI) copyCompareSlotImageToClipboard(c *myui.Context, slotPath string
 		return
 	}
 	tr := a.tr()
+	fromEncryptedArchive := archive.IsVirtualPath(slotPath) && a.State.Playlist.IsArchiveEncrypted()
 	if c != nil {
 		c.Toast(tr.ToastCopyingImg)
 	} else {
@@ -2091,6 +2092,10 @@ func (a *AppUI) copyCompareSlotImageToClipboard(c *myui.Context, slotPath string
 			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return
 		}
+		if src == nil {
+			a.pushToastError(tr.ToastCopyFailed + tr.DecodeFailed)
+			return
+		}
 		pngBytes, err := editor.EncodeClipboardPNG(src)
 		if err != nil {
 			a.pushToastError(tr.ToastCopyFailed + err.Error())
@@ -2099,6 +2104,11 @@ func (a *AppUI) copyCompareSlotImageToClipboard(c *myui.Context, slotPath string
 		if err := a.State.Host.WriteClipboardImage(pngBytes); err != nil {
 			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return
+		}
+		if fromEncryptedArchive {
+			a.State.MarkClipboardFromEncryptedArchive(pngBytes)
+		} else {
+			a.State.MarkClipboardNonSensitive()
 		}
 		a.pushToast(tr.ToastCopiedImg)
 	}()
@@ -2121,6 +2131,7 @@ func (a *AppUI) copyCompareSlotFileToClipboard(c *myui.Context, slotPath string)
 		a.toastError(c, a.tr().ToastCopyFailed+err.Error())
 		return
 	}
+	a.State.MarkClipboardNonSensitive()
 	if c != nil {
 		c.Toast(a.tr().ToastCopyFileClip)
 	}

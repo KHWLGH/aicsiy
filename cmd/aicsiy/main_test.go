@@ -312,3 +312,34 @@ func TestShouldPrecompileStartupShadersEagerly(t *testing.T) {
 		t.Fatal("CLI --open action should precompile startup shaders eagerly")
 	}
 }
+
+func TestSupportsDesktopShellAndAppImageRelaunch(t *testing.T) {
+	for _, osName := range []string{"windows", "darwin", "linux"} {
+		if !supportsDesktopShell(osName) {
+			t.Fatalf("expected supportsDesktopShell(%q) == true", osName)
+		}
+	}
+	for _, osName := range []string{"", "js", "freebsd"} {
+		if supportsDesktopShell(osName) {
+			t.Fatalf("expected supportsDesktopShell(%q) == false", osName)
+		}
+	}
+
+	dir := t.TempDir()
+	fakeAppImage := filepath.Join(dir, "aicsiy.AppImage")
+	if err := os.WriteFile(fakeAppImage, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveRelaunchExecutable("linux", "/tmp/.mount_abc/usr/bin/aicsiy", fakeAppImage); got != fakeAppImage {
+		t.Fatalf("linux APPIMAGE relaunch = %q, want %q", got, fakeAppImage)
+	}
+	if got := resolveRelaunchExecutable("linux", "/usr/bin/aicsiy", dir); got != "/usr/bin/aicsiy" {
+		t.Fatalf("directory APPIMAGE should fall back to exe, got %q", got)
+	}
+	if got := resolveRelaunchExecutable("linux", "/usr/bin/aicsiy", filepath.Join(dir, "missing.AppImage")); got != "/usr/bin/aicsiy" {
+		t.Fatalf("missing APPIMAGE should fall back to exe, got %q", got)
+	}
+	if got := resolveRelaunchExecutable("darwin", "/Applications/aicsiy.app/Contents/MacOS/aicsiy", fakeAppImage); got != "/Applications/aicsiy.app/Contents/MacOS/aicsiy" {
+		t.Fatalf("non-linux must ignore APPIMAGE, got %q", got)
+	}
+}

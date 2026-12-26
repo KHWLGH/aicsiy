@@ -328,6 +328,10 @@ func (a *AppUI) applyWallpaperModal(_ *myui.Context) {
 				return
 			}
 		}
+		if src == nil {
+			applyErr = fmt.Errorf("%s", tr.DecodeFailed)
+			return
+		}
 		srgbImg := renderDisplaySafeSRGBImage(src, cur, recipe, rot90, anns)
 		framed := editor.RenderWallpaperFrame(srgbImg, spec)
 		pngData, err := editor.EncodeWithOptions(framed, ".png", editor.ExportOptions{})

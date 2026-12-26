@@ -253,7 +253,7 @@ func (a *AppUI) finishOCRQRError(gen uint64, msg string, isErr bool) {
 	}
 }
 
-// buildOCRQRModal renders the clean Fluent 2 result dialog for WinRT OCR text extraction and QR decoding.
+// buildOCRQRModal renders the clean Fluent 2 result dialog for OS OCR text extraction and QR decoding.
 func (a *AppUI) buildOCRQRModal(c *myui.Context) {
 	a.ocrQR.mu.Lock()
 	open := a.ocrQR.open

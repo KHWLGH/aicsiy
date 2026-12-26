@@ -98,7 +98,9 @@ func (a *AppUI) setPixelInspectorActive(c *myui.Context, active bool) {
 	if a.pixelInsp.active == active {
 		return
 	}
+	a.pixelInsp.mu.Lock()
 	a.pixelInsp.active = active
+	a.pixelInsp.mu.Unlock()
 	a.pixelInsp.hoverValid = false
 	a.pixelInsp.patchValid = false
 	a.pixelInsp.pointerDown = false

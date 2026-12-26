@@ -99,28 +99,28 @@ type AppUI struct {
 		valid  bool
 		hist   cache.Histogram
 	}
-	histPathCaches [3]histPathCache
-	histStatCache  histStatStrCache
-	paradeCache    paradeCache
-	histHoverValid  bool
-	histHoverLevel  int
-	histHoverLayout histogramLayout
-	inspSpecCache  inspectorSpecCache
-	topBarIDCache  topBarIDCache
-	pixelInsp      PixelInspectorState
-	ocrQR          OCRQRModalState
+	histPathCaches       [3]histPathCache
+	histStatCache        histStatStrCache
+	paradeCache          paradeCache
+	histHoverValid       bool
+	histHoverLevel       int
+	histHoverLayout      histogramLayout
+	inspSpecCache        inspectorSpecCache
+	topBarIDCache        topBarIDCache
+	pixelInsp            PixelInspectorState
+	ocrQR                OCRQRModalState
 	confirmStripMetaOpen bool
 	confirmStripMetaPath string
 	exifEdit             exifEditModalState
 	exifExtraCache       map[string]editableEXIFValues
 	lastColorProfileGen  uint64
-	recentMu        sync.RWMutex
-	recentItems     []platform.RecentItem
-	recentLoaded    bool
-	recentLoading   atomic.Bool
-	recentStorePath string
-	histMu         sync.Mutex
-	histAsync struct {
+	recentMu             sync.RWMutex
+	recentItems          []platform.RecentItem
+	recentLoaded         bool
+	recentLoading        atomic.Bool
+	recentStorePath      string
+	histMu               sync.Mutex
+	histAsync            struct {
 		computing    bool
 		pendingValid bool
 		pendingPath  string
@@ -143,13 +143,13 @@ type AppUI struct {
 	scrollUndoKey           string
 	scrollUndoAt            time.Time
 	ctxMenuOpen             bool
-	zoom                ZoomUIState
-	histChannel         uint8 // 0=All(RGB+Luma), 1=Luma, 2=R, 3=G, 4=B
-	savePrompt          savePromptMode
-	pendingSwitchAction func()
-	pendingOpenPaths    []string
-	queuedOpenPaths     []string
-	openChoiceRemember  bool
+	zoom                    ZoomUIState
+	histChannel             uint8 // 0=All(RGB+Luma), 1=Luma, 2=R, 3=G, 4=B
+	savePrompt              savePromptMode
+	pendingSwitchAction     func()
+	pendingOpenPaths        []string
+	queuedOpenPaths         []string
+	openChoiceRemember      bool
 
 	// Daily-driver modals, Gallery Grid, Slideshow & Output Resize UI state
 	renameOpen        bool
@@ -230,17 +230,17 @@ type AppUI struct {
 	uiScaleScrollNeed  bool
 	lastAppliedUIScale float32
 	acrylicVals        *uiShaderValues
-	acrylicFallback  atomic.Bool
-	viewFrames       uint32
-	gpuWarmState     atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
-	fileAssocCached  bool
-	fileAssocValid   bool
-	fileAssocBusy    atomic.Bool
-	shellThumbValid  bool
-	shellThumbAvail  bool
-	shellThumbCached bool
-	shellThumbBusy   atomic.Bool
-	thumbAlphaCache  map[string]thumbAlphaEntry
+	acrylicFallback    atomic.Bool
+	viewFrames         uint32
+	gpuWarmState       atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
+	fileAssocCached    bool
+	fileAssocValid     bool
+	fileAssocBusy      atomic.Bool
+	shellThumbValid    bool
+	shellThumbAvail    bool
+	shellThumbCached   bool
+	shellThumbBusy     atomic.Bool
+	thumbAlphaCache    map[string]thumbAlphaEntry
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu       sync.Mutex
@@ -257,7 +257,7 @@ type AppUI struct {
 	updateDownBytes      int64
 	updateTotalBytes     int64
 	updateCancel         context.CancelFunc
-	updateDownloadedPath   string
+	updateDownloadedPath string
 	updateDownloadErr    string
 	updateReplaceErr     string
 	updateAutoScheduled  bool
@@ -2281,7 +2281,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if st.GalleryOpen && !a.triageModalOpen() && !a.batchModalOpen() && !a.renameOpen && !a.confirmDeleteOpen && !a.archivePwdOpen && !a.exifEditModalOpen() && !st.SettingsOpen && !st.PaletteOpen && !c.FocusTakesText() {
+	if st.GalleryOpen && !a.triageModalOpen() && !a.batchModalOpen() && !a.renameOpen && !a.confirmDeleteOpen && !a.confirmStripMetaOpen && !a.archivePwdOpen && !a.exifEditModalOpen() && !a.ocrQRModalOpen() && !a.wallpaper.open && a.savePrompt == savePromptNone && len(a.pendingOpenPaths) == 0 && !st.SettingsOpen && !st.PaletteOpen && !c.FocusTakesText() {
 		if a.matchShortcut(c, app.ShortcutQuickTriage, false) {
 			a.openQuickTriage()
 			return
@@ -2425,6 +2425,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.setPaletteOpen(false)
 		case st.GalleryOpen:
 			st.GalleryOpen = false
+			a.w2b().marquee = galleryMarquee{}
 		case st.SlideshowActive:
 			a.stopSlideshow()
 		case st.PureCanvas:
