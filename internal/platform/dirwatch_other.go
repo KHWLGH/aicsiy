@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin && !linux
 
 package platform
 
@@ -20,10 +20,10 @@ type DirChangeEvent struct {
 	NewPath string
 }
 
-// IsLocalVolumePath reports false on non-Windows where DirWatcher uses adaptive polling.
+// IsLocalVolumePath reports false on unsupported platforms where DirWatcher uses adaptive polling.
 func IsLocalVolumePath(_ string) bool { return false }
 
-// DirPushWatcher is a no-op stub on non-Windows platforms.
+// DirPushWatcher is a no-op stub on unsupported platforms.
 type DirPushWatcher struct{}
 
 func NewDirPushWatcher(_ func(DirChangeEvent)) *DirPushWatcher { return nil }

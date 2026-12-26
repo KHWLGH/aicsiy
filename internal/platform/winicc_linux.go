@@ -115,7 +115,8 @@ func readLinuxX11ICC() []byte {
 	if prop != nil {
 		defer xFree(prop)
 	}
-	if rc != 0 || prop == nil || actualFormat != 8 || nitems < minICCProfileBytes || nitems > maxICCProfileBytes {
+	if rc != 0 || prop == nil || bytesAfter != 0 || (actualType != xaCardinal && actualType != 0) ||
+		actualFormat != 8 || nitems < minICCProfileBytes || nitems > maxICCProfileBytes {
 		return nil
 	}
 	src := unsafe.Slice(prop, int(nitems))
