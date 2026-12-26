@@ -137,9 +137,10 @@ jobs:
           "@ | Set-Content -Path "$stage/aicsiy.desktop" -Encoding UTF8
               Copy-Item "$stage/aicsiy.desktop" "$stage/usr/share/applications/aicsiy.desktop"
               Copy-Item LICENSE, build/THIRD-PARTY-NOTICES.txt "$stage/"
-              $tarArgs = @('-czf', "build/$name.tar.gz", '-C', $stage, 'aicsiy.desktop', 'aicsiy.png', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', '-C', "$stage/usr/bin", 'aicsiy')
+              $absStage = (Resolve-Path -LiteralPath $stage).Path
+              $tarArgs = @('-czf', "build/$name.tar.gz", '-C', $absStage, 'aicsiy.desktop', 'aicsiy.png', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', '-C', "$absStage/usr/bin", 'aicsiy')
               if ($hasRawSo) {
-                $tarArgs += @('-C', "$stage/usr/lib", 'libaicsiy_raw.so')
+                $tarArgs += @('-C', "$absStage/usr/lib", 'libaicsiy_raw.so')
               }
               tar @tarArgs
               if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath "build/$name.tar.gz").Length -gt 30MB) { throw "Packaging $name.tar.gz failed or exceeded 30 MiB" }
