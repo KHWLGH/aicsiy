@@ -2,7 +2,94 @@
 
 # 桌面版性能与画质复测
 
-[v1.2.0 vs v1.1.6 RAW 与准确度复测](#v120-vs-v116-raw缩略图调色显色准确度与体积复测) · [v1.1.3 vs v1.1.2 零损内存复测](#v113-vs-v112-零损内存优化与基准复测) · [v1.1.2 vs v1.1.1 复测](#v112-vs-v111-内存与流畅度复测) · [打开、浏览与导出](#打开浏览与导出) · [七个工作区](#七个工作区) · [画质、体积与平台范围](#画质体积与平台范围) · [复测](#复测)
+[Unreleased vs v1.2.0 综合复测](#unreleased-vs-v120-综合性能内存与体积复测) · [v1.2.0 vs v1.1.6 RAW 与准确度复测](#v120-vs-v116-raw缩略图调色显色准确度与体积复测) · [v1.1.3 vs v1.1.2 零损内存复测](#v113-vs-v112-零损内存优化与基准复测) · [v1.1.2 vs v1.1.1 复测](#v112-vs-v111-内存与流畅度复测) · [打开、浏览与导出](#打开浏览与导出) · [七个工作区](#七个工作区) · [画质、体积与平台范围](#画质体积与平台范围) · [复测](#复测)
+
+## Unreleased vs v1.2.0 综合性能、内存与体积复测
+
+以下为同一台 Intel Core Ultra 9 285H（16 逻辑处理器、31.4 GiB 内存、Intel Arc 140T 笔记本 GPU、Windows 11 `10.0.26300`、Go `1.27.4`、`CGO_ENABLED=0`、交流电源插电状态 `PowerLineStatus=Online`）上，针对 **Unreleased（`fac58e3`）** 与 **`v1.2.0`**（官方同机便携发布包 `aicsiy-v1.2.0-windows-amd64-portable.zip`）的实机对比复测。本周期落地空窗延迟着色器预编译、`RingCache.PrimaryFitOnDemand` 按需 Fit 代理降堆（默认 Fit 视图停留在视口级 `FitProxy`、缩放/编辑/取色时按需升级全图 `L0`）、`ThumbStore` 去 `e.rgba` 原子时间戳惰性 LRU 与 GPU 驱逐回收、零 STW `runtime/metrics` 堆提交量空闲归还（`3.5s`）、非 RAW 场景零 `aicsiy-raw.dll` 误加载、RAW ABI v4（可复用句柄、AVX2 **RCD** 去马赛克、富士 **X-Trans Markesteijn** 与 SuperCCD **Catmull-Rom 16-tap** 抗振铃、DNG `OpcodeList2`/`HueSatMap`/`ToneCurve`）、CMYK ICC 17⁴ 缓存查表与纯 Go 有损 **VP8** 编码器。
+
+### 1. 真实 Windows 进程内存对比（`v1.2.0` vs Unreleased `fac58e3`，隔离便携运行，3 轮中位数）
+
+每个场景均在独立隔离便携目录（`$env:TEMP\aicsiy-mem-bench`，同目录放置 `aicsiy.exe`、`aicsiy-raw.dll` 与 `portable.txt`）中逐次清零状态并启动全新 OS 进程，使用相同的测试图像集实测 `WorkingSet64` 与 `PrivateMemorySize64`，全程核查 `d3dcompiler_47.dll` 加载数量为 **`0`**。
+
+| 场景（独立新进程，3 轮中位数） | `v1.2.0` `WorkingSet64 / Private` | Unreleased `fac58e3` `WorkingSet64 / Private` | 变化 Δ |
+|---|---:|---:|---:|
+| **空窗空闲（5s）** | 97.51 / 129.14 MiB *（`d3dcompiler=0`, `raw=0`）* | **97.72 / 129.52 MiB** *（`d3dcompiler=0`, `raw=0`）* | 持平（空窗延迟着色器；`0` `d3dcompiler_47.dll`） |
+| **单张 5K JPEG（6s 空闲）** | 237.30 / 282.43 MiB *（`raw=1`）* | **170.74 / 216.55 MiB** *（`raw=0`）* | **-28.0% / -23.3%**（省 **66.6 MiB** · 零 `aicsiy-raw.dll` 加载） |
+| **单张 5K JPEG 最小化（3s）** | 156.67 / 201.06 MiB | **149.71 / 194.47 MiB** | **-4.4% / -3.3%**（省 7.0 MiB） |
+| **28 样张目录（6s 空闲）** | 304.91 / 348.16 MiB | **219.59 / 263.59 MiB** | **-28.0% / -24.3%**（省 **85.3 MiB**） |
+| **28 样张目录最小化（3s）** | 173.18 / 215.70 MiB | **166.71 / 209.64 MiB** | **-3.7% / -2.8%**（省 6.5 MiB） |
+| **8× 24MP 合成纹理 JPEG 目录（6s 空闲）** | 328.46 / 374.43 MiB *（`raw=1`）* | **202.62 / 248.39 MiB** *（`raw=0`）* | **-38.3% / -33.7%**（省 **125.8 MiB** · `PrimaryFitOnDemand`） |
+| **8× 24MP 合成纹理 JPEG 目录最小化（3s）** | 166.73 / 212.36 MiB | **151.44 / 196.47 MiB** | **-9.2% / -7.5%**（省 15.3 MiB） |
+
+*注：单张 5K JPEG 为独立单文件目录（`01_polar_lights_5k.jpg`，`5278×3519`）；8× 24MP 目录由 Python Pillow 生成 8 张确定性 `6000×4000` 高熵纹理噪声 JPEG（每张 `15.35–21.66 MiB`）。`fac58e3` 同步修复了纯 JPEG 场景误触发 `HasFastRAWBackend()` 预加载 `aicsiy-raw.dll` 的问题（单张 5K 与 8× 24MP 均确认 `aicsiy-raw.dll = 0`）。*
+
+### 2. 9 大厂商 RAW 显影（`v1.2.0` ABI v3 → Unreleased ABI v4 RCD / SuperCCD Catmull-Rom）
+
+| 相机 RAW 样本 | `v1.2.0` ABI v3 `BenchmarkRAWDevelop` *(ms / 分配)* | Unreleased ABI v4 `BenchmarkRAWDevelop` *(句柄复用，ms / 分配)* | `v1.2.0` 纯 Rust 半尺寸 *(ms)* | Unreleased 纯 Rust 冷开半尺寸 / 全图 *(ms，5 轮中位数)* | 关键变化 |
+|---|---:|---:|---:|---:|---|
+| `20_canon_eos_1000d.cr2` | 95.9 *(55.5 MB)* | **32.57 *(55.0 MB)*** | 129.0 *(全图 111.3)* | **111.5 / 98.0** | 复用快 **2.94×** · 冷开半/全均快 **12–14%**（升级 RCD） |
+| `21_canon_eos_r6.cr3` | 150.5 *(108.1 MB)* | **53.02 *(108.3 MB)*** | 105.9 | **129.9 / 152.1** | 复用快 **2.84×** · 全图升级 AVX2 RCD 持平 |
+| `22_nikon_d3.nef` | 96.3 *(66.2 MB)* | **31.02 *(65.9 MB)*** | 66.3 | **66.1 / 98.0** | 复用快 **3.10×** · 冷开半尺寸持平 |
+| `23_sony_alpha_a200.arw` | 132.9 *(55.6 MB)* | **31.08 *(54.9 MB)*** | 112.5 | **110.1 / 134.7** | 复用快 **4.28×** · 冷开半尺寸 -2.1% |
+| `24_apple_iphone_se.dng` | 47.3 *(66.8 MB)* | **33.53 *(66.3 MB)*** | 24.2 | **22.5 / 53.5** | 复用快 **1.41×** · 冷开半尺寸 -7.0%（新增 DNG GainMap/HueSatMap） |
+| `25_fujifilm_finepix_s5200.raf` | 50.9 *(28.5 MB)* | **45.02 *(28.4 MB)*** | 39.4 | **56.3 / 63.8** | 复用快 **1.13×** · SuperCCD 45° 升质 Catmull-Rom 16-tap 抗振铃 |
+| `26_olympus_e510.orf` | 171.8 *(55.4 MB)* | **26.04 *(54.7 MB)*** | 151.5 | **144.1 / 168.8** | 复用快 **6.60×** · 冷开半尺寸 -4.9% |
+| `27_panasonic_lumix_lx7.rw2` | 37.7 *(54.8 MB)* | **25.31 *(54.6 MB)*** | 18.2 | **18.2 / 42.3** | 复用快 **1.49×** · 冷开半尺寸持平 |
+| `28_pentax_k200d.pef` | 82.6 *(55.1 MB)* | **26.13 *(55.0 MB)*** | 60.5 | **57.5 / 81.5** | 复用快 **3.16×** · 冷开半尺寸 -5.0% |
+
+*注：ABI v4 新增单槽 5s 空闲过期的 `PreparedRaw` 句柄缓存（`FitProxy` 半尺寸首帧 → 全图 `L0` 升级 / 16 位导出免二次比特流解压），因此连续 `BenchmarkRAWDevelop` 实测反映的是「句柄复用后的 AVX2 RCD 去马赛克 + Go `Asset` + 14 位线性光 Mipmap」耗时（较 `v1.2.0` 提速 **1.13×–6.60×**）；冷开无句柄复用的纯 Rust 端到端耗时取自 `cargo test --release test_all_9_raw_samples_parity_and_speed` 串行 5 轮中位数（所有 9 张 RAW 半/全图 `shift = 0.06–0.79`、`mae8x8 = 0.10–1.43` 全部通过）。富士 `S5200`（`.raf`）冷开半尺寸由 `39.4 ms` 升至 `56.3 ms` 系 SuperCCD 45° 重采样升级为 Catmull-Rom 16-tap 抗振铃算法的合理画质代价。*
+
+### 3. 应用内缩略图、调色导出、新增 ICC/VP8 特性与 120Hz 工作区微基准
+
+以下 Go 微基准在同一台插电主机上串行（`-p 1 -count 5 -modfile build/go.hdr.mod`）运行取 5 轮中位数（编码/调色/ICC/Rust 热路径与 `fac58e3` 完全一致，并在 `fac58e3` 复核 `B/op` 与 `allocs/op` 零退化）：
+
+| 基准项 | `v1.2.0` 基线 | Unreleased 实测（5 轮中位数） | 说明 / 变化 |
+|---|---:|---:|---|
+| **`BenchmarkApplyCMYKICC`（512×512 CMYK）** | — *(逐像素参考 `4.99 ms`)* | **`LUT17_Cached` `0.645 ms`** *（`1.02 MiB / 21 allocs`）* | **17⁴ 缓存 4D LUT 提速 7.7×**（vs `PerPixel_Ref` `4.99 ms`） |
+| **`BenchmarkDecodeThumbnail/01_polar_lights_5k.jpg`** | 0.83 ms | **0.853 ms** *（`310 KiB / 60 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/02_mountain_wilderness.png`** | 19.2–19.6 ms | **19.88 ms** *（`5.32 MB / 62 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/03_clouds_ocean_drone.webp`** | 55.2–58.9 ms | **56.26 ms** *（`1.64 MB / 51 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/09_sea_of_clouds_peaks.avif`** | 25.4–27.3 ms | **27.65 ms** *（`1.34 MB / 102 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/10_ocean_shore_waves.heic`** | 94.6–95.4 ms | **98.82 ms** *（`3.67 MB / 82 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/12_forest_clearing_aerial.jxl`** | 24.3 ms *(74.5 MB)* | **45.66 ms *(67.1 MB / 318 allocs)*** | **分配 -10%**；`decodeJXLThumbLowMem` 对 `>4.5MP` 主动限 `lowThreads=1` 控图库并发 VarDCT 峰值内存 |
+| **`BenchmarkDecodeThumbnail/13_hdr_carrots_aswf.exr`** | 2.76 ms *(1.1k allocs)* | **3.03 ms** *（`5.85 MB / 1,129 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/14_beach_mountain.dds`** | 2.82 ms *(16 allocs)* | **2.70 ms** *（`5.86 MB / 16 allocs`）* | 持平（-4%） |
+| **`BenchmarkDecodeThumbnail/18_mailboxes_krita_doc.kra`** | 0.86 ms | **0.882 ms** *（`318 KiB / 87 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/01_layered_rgba.psd`** | 0.26 ms | **0.283 ms** *（`134 KiB / 47 allocs`）* | 持平 |
+| **`BenchmarkDecodeThumbnail/24_apple_iphone_se.dng` / `21_canon_eos_r6.cr3`** | 1.26 / 3.29 ms | **1.30 / 3.36 ms** | 持平（`22_nikon_d3.nef` `7.17 ms`） |
+| **`BenchmarkFirstDrawable`**（`.dng` / `.cr3` / `.exr` / `.jpg`） | 3.42 / 8.11 / 5.28 / 55.91 ms *(`v1.1.3`)* | **3.86 / 8.18 / 5.68 / 53.94 ms** | `.jpg` **-3.5%**，其余基本持平 |
+| **`BenchmarkWICOrientDecode`（`-benchtime 3x`）** 24MP JPEG `o1/o3/o6/o8` | 95.8–97.8 ms / 138–142 MiB *(`v1.1.2`)* | **53.27 / 52.96 / 53.03 / 53.09 ms** *（`96.0–97.4 MiB`）* | **-45% 耗时 / -31% 分配**（12MP Gray `76.5 ms`、PNG `51.3 ms`、TIFF `56.5 ms`） |
+| **`BenchmarkRenderEdited5K/ungraded`**（`-benchtime 750ms`） | 2.11 ms *(`v1.1.3`)* | **2.27 ms** *（`17.42 MB / 46 allocs`）* | 持平 |
+| **`BenchmarkRenderEdited5K/graded`** | 14.48–14.85 ms | **14.89 ms** *（`23.22 MB / 82 allocs`）* | 持平（管线扩展至 8 色域 HSL + 16 滑块） |
+| **`BenchmarkEncodeClipboardPNG`** | 7.47–8.08 ms | **7.62 ms** *（`620 KiB / 60 allocs`）* | 持平 |
+| **`BenchmarkOpaqueExportMatte`** | 0.22–0.23 ms | **0.248 ms** *（`1.04 KiB / 37 allocs`）* | 持平 |
+| **`BenchmarkLosslessWebPExport`（640×480 `EncodeBytes(".webp")`）** | 1.89–2.04 ms *(VP8L, 1.51 MB)* | **5.24 ms** *（`1.00 MiB / 47 allocs`）* | 现默认 Q=94 走纯 Go 有损 **VP8（`EncodeWebPLossy`）** 而非 VP8L，分配降 **-34%** |
+| **`BenchmarkInspectorPalette`** | 364–371 µs *(9 allocs)* | **359.0 µs** *（`479 B / 9 allocs`）* | 持平（-2%） |
+| **`BenchmarkHalveSharpRGBA`**（14 位线性光 Lanczos-3） | 8.93 *(opaque)* / 39.51 ms *(alpha)* | **9.05 *(opaque)* / 38.15 ms *(alpha)*** | 持平（alpha -3.4%） |
+| **`BenchmarkGalleryFilter`**（10,000 文件：`""` / `im78旅`） | 142 / 447 µs *(`v1.1.0`)* | **179.0 / 489.6 µs** *（`1 / 4 allocs`）* | 支持组合筛选语法，保持 `< 0.5 ms` |
+| **`BenchmarkWorkspaceFrame/viewer`** | 35.4–35.9 µs *(51 allocs)* | **42.8 µs** *（`4.77 KiB / 63 allocs`）* | +19%，新增挑片/像素取色状态检查 |
+| **`BenchmarkWorkspaceFrame/inspector`** | 129.3–130.5 µs *(85 allocs)* | **148.1 µs** *（`11.97 KiB / 116 allocs`）* | +14%，新增 Parade/GPS/EXIF 编辑入口 |
+| **`BenchmarkWorkspaceFrame/adjust`** | 142.4–142.8 µs *(216 allocs)* | **170.3 µs** *（`17.97 KiB / 281 allocs`）* | +19%，新增 8 色域 HSL/16 滑块/预设/LUT/点修 |
+| **`BenchmarkWorkspaceFrame/crop`** | 145.9–148.4 µs *(196 allocs)* | **155.2 µs** *（`13.10 KiB / 207 allocs`）* | +5% |
+| **`BenchmarkWorkspaceFrame/annotate`** | 84.2–84.8 µs *(116 allocs)* | **91.5 µs** *（`9.81 KiB / 145 allocs`）* | +8%，新增聚光灯等 12 工具与对齐控制 |
+| **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *（`2.80 KiB / 76 allocs`）* | +55%，新增筛选胶囊/排序条/挑片徽标/多选栏，仍远低于 120Hz `8.33 ms` 帧预算 |
+| **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *（`2.91 KiB / 97 allocs`）* | +32%，新增 82 项快捷键与副键开关，仍 `< 0.14 ms` |
+
+### 4. 最新全平台可执行文件与伴随 DLL 体积（Unreleased `fac58e3`）
+
+所有 6 个跨平台目标均经 `scripts/build.ps1` 实测编译通过并远低于 **30 MiB（`31,457,280` 字节）** 体积红线：
+
+| 产物 | 目标平台 / 说明 | 精确字节数 | 体积 *(MiB)* | 距上限余量 / 对比 `v1.2.0` |
+|---|---|---:|---:|---|
+| `aicsiy.exe` | Windows `amd64` | **21,708,800** | **20.70 MiB** | 距 30 MiB 余 **9.30 MiB**（较 `v1.2.0` +2.64 MiB / +14.6%） |
+| `aicsiy-windows-arm64.exe` | Windows `arm64` | **19,146,240** | **18.26 MiB** | 距 30 MiB 余 **11.74 MiB** |
+| `aicsiy-darwin-amd64` | macOS `amd64` | **26,235,968** | **25.02 MiB** | 距 30 MiB 余 **4.98 MiB** |
+| `aicsiy-darwin-arm64` | macOS `arm64` | **23,616,882** | **22.52 MiB** | 距 30 MiB 余 **7.48 MiB** |
+| `aicsiy-linux-amd64` | Linux `amd64` | **25,399,523** | **24.22 MiB** | 距 30 MiB 余 **5.78 MiB** |
+| `aicsiy-linux-arm64` | Linux `arm64` | **22,675,683** | **21.63 MiB** | 距 30 MiB 余 **8.37 MiB** |
+| `aicsiy-raw.dll` | 可选纯 Rust RAW 加速库（ABI v4） | **6,471,168** | **6.17 MiB** | 距 8 MiB 余 **1.83 MiB**（较 `v1.2.0` +0.44 MiB / +7.8%） |
+| `aicsiy-thumb.dll` | 可选纯 Rust 资源管理器缩略图库 | **4,873,216** | **4.65 MiB** | 距 8 MiB 余 **3.35 MiB**（流式 + BC1–BC7/BC6H + RAW + Win10/LTSC 补位） |
 
 ## v1.2.0 vs v1.1.6 RAW、缩略图、调色、显色准确度与体积复测
 
@@ -203,6 +290,9 @@
 
 | 可执行文件 | amd64 字节 | arm64 字节 |
 |---|---:|---:|
+| Windows（Unreleased `fac58e3`） | 21,708,800 *（20.70 MiB）* | 19,146,240 *（18.26 MiB）* |
+| macOS（Unreleased `fac58e3`） | 26,235,968 *（25.02 MiB）* | 23,616,882 *（22.52 MiB）* |
+| Linux（Unreleased `fac58e3`） | 25,399,523 *（24.22 MiB）* | 22,675,683 *（21.63 MiB）* |
 | Windows（`v1.2.0`） | 18,944,512 *（18.07 MiB）* | — |
 | Windows（`v1.1.6`） | 18,524,672 *（17.67 MiB）* | — |
 | Windows（`v1.1.5`） | 18,514,432 *（17.66 MiB）* | — |
@@ -226,7 +316,7 @@ Windows x64 从 `v1.1.6`（`17.67 MiB`）到 `v1.2.0`（`18.07 MiB`，新增 ABI
 $env:CGO_ENABLED = '0'
 go run ./scripts/patch_mygo.go
 $tags = 'mygo_nowebview,mygo_noinspector,mygo_nodownload,aicsiy_precompiled_shaders'
-go test -p 1 -modfile build/go.hdr.mod -tags $tags -run '^$' -bench . -benchmem -benchtime 350ms -count 5 ./internal/app ./internal/cache ./internal/decoder ./internal/editor ./internal/ui
+go test -p 1 -modfile build/go.hdr.mod -tags $tags -run '^$' -bench . -benchmem -benchtime 350ms -count 5 ./internal/app ./internal/cache ./internal/decoder ./internal/editor ./internal/radiance ./internal/ui
 go test -run '^$' -bench 'BenchmarkWICOrientDecode' -benchmem -benchtime 3x ./internal/decoder
 go test -modfile build/go.hdr.mod -count 1 ./...
 go test -modfile build/go.hdr.mod -tags "$tags,aicsiy_hdrtest" -count 1 ./...

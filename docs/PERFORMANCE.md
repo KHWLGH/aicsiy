@@ -2,7 +2,94 @@
 
 # Desktop Performance & Visual Verification
 
-[v1.2.0 vs v1.1.6 RAW, Thumbnails & Accuracy](#v120-vs-v116-raw-thumbnail-grading-color-accuracy--size-benchmarks) · [v1.1.3 vs v1.1.2 Memory Overhaul](#v113-vs-v112-zero-loss-memory-optimization-benchmarks) · [v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
+[Unreleased vs v1.2.0 Benchmarks](#unreleased-vs-v120-performance-memory--binary-size-benchmarks) · [v1.2.0 vs v1.1.6 RAW, Thumbnails & Accuracy](#v120-vs-v116-raw-thumbnail-grading-color-accuracy--size-benchmarks) · [v1.1.3 vs v1.1.2 Memory Overhaul](#v113-vs-v112-zero-loss-memory-optimization-benchmarks) · [v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
+
+## Unreleased vs v1.2.0 Performance, Memory & Binary Size Benchmarks
+
+Head-to-head verification on the same Intel Core Ultra 9 285H (16 logical CPUs, 31.4 GiB RAM, Intel Arc 140T Laptop GPU, Windows 11 `10.0.26300`, Go `1.27.4`, `CGO_ENABLED=0`, plugged in on AC power `PowerLineStatus=Online`), comparing **Unreleased (`fac58e3`)** against the official **`v1.2.0`** portable build (`aicsiy-v1.2.0-windows-amd64-portable.zip`). This cycle delivers deferred empty-window shader precompilation, `RingCache.PrimaryFitOnDemand` viewport-sized `FitProxy` opening (upgrading to full-resolution `L0` on demand for zoom/edit/pixel loupe), `ThumbStore` CPU `e.rgba` release + atomic-timestamp lazy LRU + evictable GPU VRAM reclamation, zero-STW `runtime/metrics` committed-heap idle return (`3.5s`), lazy `aicsiy-raw.dll` loading (zero DLL load on non-RAW opens), RAW ABI v4 (reusable handles, AVX2 **RCD** demosaicing, Fujifilm **X-Trans Markesteijn** and SuperCCD **Catmull-Rom 16-tap** anti-ringing, DNG `OpcodeList2`/`HueSatMap`/`ToneCurve`), cached 17⁴ CMYK ICC LUTs, and a pure-Go lossy **VP8** WebP encoder.
+
+### 1. Live Windows Process Memory (`v1.2.0` vs Unreleased `fac58e3`, Isolated Portable Runs, 3-Run Medians)
+
+Each scenario ran 3 independent fresh OS processes in an isolated portable directory (`$env:TEMP\aicsiy-mem-bench`, containing `aicsiy.exe`, `aicsiy-raw.dll`, and `portable.txt`, with state reset before every run) against identical test inputs. `WorkingSet64` and `PrivateMemorySize64` were sampled via `System.Diagnostics.Process`, verifying **`0`** loaded instances of `d3dcompiler_47.dll` across every run.
+
+| Scenario (Fresh OS Process, 3-Run Median) | `v1.2.0` `WorkingSet64 / Private` | Unreleased `fac58e3` `WorkingSet64 / Private` | Δ |
+|---|---:|---:|---:|
+| **Empty Window (5s idle)** | 97.51 / 129.14 MiB *(`d3dcompiler=0`, `raw=0`)* | **97.72 / 129.52 MiB** *(`d3dcompiler=0`, `raw=0`)* | Parity (deferred startup shaders; `0` `d3dcompiler_47.dll`) |
+| **Single 5K JPEG (6s idle)** | 237.30 / 282.43 MiB *(`raw=1`)* | **170.74 / 216.55 MiB** *(`raw=0`)* | **-28.0% / -23.3%** (-**66.6 MiB** · zero `aicsiy-raw.dll` load) |
+| **Single 5K JPEG Minimized (3s)** | 156.67 / 201.06 MiB | **149.71 / 194.47 MiB** | **-4.4% / -3.3%** (-7.0 MiB) |
+| **28-Image Sample Folder (6s idle)** | 304.91 / 348.16 MiB | **219.59 / 263.59 MiB** | **-28.0% / -24.3%** (-**85.3 MiB**) |
+| **28-Image Sample Folder Minimized (3s)** | 173.18 / 215.70 MiB | **166.71 / 209.64 MiB** | **-3.7% / -2.8%** (-6.5 MiB) |
+| **8× 24MP Synthetic Textured JPEG Folder (6s idle)** | 328.46 / 374.43 MiB *(`raw=1`)* | **202.62 / 248.39 MiB** *(`raw=0`)* | **-38.3% / -33.7%** (-**125.8 MiB** · `PrimaryFitOnDemand`) |
+| **8× 24MP Synthetic Textured JPEG Folder Minimized (3s)** | 166.73 / 212.36 MiB | **151.44 / 196.47 MiB** | **-9.2% / -7.5%** (-15.3 MiB) |
+
+*Single 5K JPEG ran in a standalone 1-file folder (`01_polar_lights_5k.jpg`, `5278×3519`). The 8× 24MP folder contains 8 deterministic Pillow-generated `6000×4000` textured-noise JPEGs (`15.35–21.66 MiB` each). `fac58e3` also eliminates premature `HasFastRAWBackend()` / `aicsiy-raw.dll` loading on pure-JPEG opens (`raw=0` confirmed for both Single 5K and 8× 24MP).*
+
+### 2. 9-Camera Full-Sensor RAW Development (`v1.2.0` ABI v3 → Unreleased ABI v4 RCD / SuperCCD Catmull-Rom)
+
+| Camera RAW Sample | `v1.2.0` ABI v3 `BenchmarkRAWDevelop` *(ms / B/op)* | Unreleased ABI v4 `BenchmarkRAWDevelop` *(Handle Reuse, ms / B/op)* | `v1.2.0` Rust Cold Half *(ms)* | Unreleased Rust Cold Half / Full *(ms, 5-Run Median)* | Highlights |
+|---|---:|---:|---:|---:|---|
+| `20_canon_eos_1000d.cr2` | 95.9 *(55.5 MB)* | **32.57 *(55.0 MB)*** | 129.0 *(full 111.3)* | **111.5 / 98.0** | **2.94×** faster reuse · cold half/full **12–14% faster** (with RCD) |
+| `21_canon_eos_r6.cr3` | 150.5 *(108.1 MB)* | **53.02 *(108.3 MB)*** | 105.9 | **129.9 / 152.1** | **2.84×** faster reuse · full-res upgraded to AVX2 RCD at parity |
+| `22_nikon_d3.nef` | 96.3 *(66.2 MB)* | **31.02 *(65.9 MB)*** | 66.3 | **66.1 / 98.0** | **3.10×** faster reuse · cold half parity |
+| `23_sony_alpha_a200.arw` | 132.9 *(55.6 MB)* | **31.08 *(54.9 MB)*** | 112.5 | **110.1 / 134.7** | **4.28×** faster reuse · cold half -2.1% |
+| `24_apple_iphone_se.dng` | 47.3 *(66.8 MB)* | **33.53 *(66.3 MB)*** | 24.2 | **22.5 / 53.5** | **1.41×** faster reuse · cold half -7.0% (+ DNG GainMap/HueSatMap) |
+| `25_fujifilm_finepix_s5200.raf` | 50.9 *(28.5 MB)* | **45.02 *(28.4 MB)*** | 39.4 | **56.3 / 63.8** | **1.13×** faster reuse · SuperCCD 45° upgraded to Catmull-Rom 16-tap |
+| `26_olympus_e510.orf` | 171.8 *(55.4 MB)* | **26.04 *(54.7 MB)*** | 151.5 | **144.1 / 168.8** | **6.60×** faster reuse · cold half -4.9% |
+| `27_panasonic_lumix_lx7.rw2` | 37.7 *(54.8 MB)* | **25.31 *(54.6 MB)*** | 18.2 | **18.2 / 42.3** | **1.49×** faster reuse · cold half parity |
+| `28_pentax_k200d.pef` | 82.6 *(55.1 MB)* | **26.13 *(55.0 MB)*** | 60.5 | **57.5 / 81.5** | **3.16×** faster reuse · cold half -5.0% |
+
+*ABI v4 introduces a 1-slot 5s idle-expiring `PreparedRaw` handle cache (eliminating bitstream re-decompression across `FitProxy` half-size first paint → full-res `L0` upgrade / 16-bit export), so steady-state `BenchmarkRAWDevelop` measures handle-reused AVX2 RCD demosaic + Go `Asset` + 14-bit linear mipmaps (**1.13×–6.60×** faster than `v1.2.0`). Cold uncached pure-Rust timings are 5-run serial medians from `cargo test --release test_all_9_raw_samples_parity_and_speed` (all 9 RAWs pass with `shift = 0.06–0.79` and `mae8x8 = 0.10–1.43`). Fujifilm `S5200` (`.raf`) cold half-size moved from `39.4 ms` to `56.3 ms` due to upgrading 45° SuperCCD resampling to 16-tap Catmull-Rom with anti-ringing.*
+
+### 3. In-App Thumbnails, Grading, New ICC / VP8 Benchmarks & 120Hz Workspaces
+
+Serial Go microbenchmarks (`-p 1 -count 5 -modfile build/go.hdr.mod`, 5-run medians) measured on the same plugged-in host (codec/grading/ICC/Rust hot paths are identical across `c6aca94` and `fac58e3`, with `B/op` and `allocs/op` verified unchanged on `fac58e3`):
+
+| Benchmark | `v1.2.0` Baseline | Unreleased (5-Run Median) | Notes / Δ |
+|---|---:|---:|---|
+| **`BenchmarkApplyCMYKICC` (512×512 CMYK)** | — *(per-pixel ref `4.99 ms`)* | **`LUT17_Cached` `0.645 ms`** *(`1.02 MiB / 21 allocs`)* | **7.7× speedup** via cached 17⁴ 4D LUT vs `PerPixel_Ref` (`4.99 ms`) |
+| **`BenchmarkDecodeThumbnail/01_polar_lights_5k.jpg`** | 0.83 ms | **0.853 ms** *(`310 KiB / 60 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/02_mountain_wilderness.png`** | 19.2–19.6 ms | **19.88 ms** *(`5.32 MB / 62 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/03_clouds_ocean_drone.webp`** | 55.2–58.9 ms | **56.26 ms** *(`1.64 MB / 51 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/09_sea_of_clouds_peaks.avif`** | 25.4–27.3 ms | **27.65 ms** *(`1.34 MB / 102 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/10_ocean_shore_waves.heic`** | 94.6–95.4 ms | **98.82 ms** *(`3.67 MB / 82 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/12_forest_clearing_aerial.jxl`** | 24.3 ms *(74.5 MB)* | **45.66 ms *(67.1 MB / 318 allocs)*** | **-10% B/op**; `decodeJXLThumbLowMem` caps `lowThreads=1` for `>4.5MP` to bound concurrent gallery VarDCT scratch RAM |
+| **`BenchmarkDecodeThumbnail/13_hdr_carrots_aswf.exr`** | 2.76 ms *(1.1k allocs)* | **3.03 ms** *(`5.85 MB / 1,129 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/14_beach_mountain.dds`** | 2.82 ms *(16 allocs)* | **2.70 ms** *(`5.86 MB / 16 allocs`)* | Parity (-4%) |
+| **`BenchmarkDecodeThumbnail/18_mailboxes_krita_doc.kra`** | 0.86 ms | **0.882 ms** *(`318 KiB / 87 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/01_layered_rgba.psd`** | 0.26 ms | **0.283 ms** *(`134 KiB / 47 allocs`)* | Parity |
+| **`BenchmarkDecodeThumbnail/24_apple_iphone_se.dng` / `21_canon_eos_r6.cr3`** | 1.26 / 3.29 ms | **1.30 / 3.36 ms** | Parity (`22_nikon_d3.nef` `7.17 ms`) |
+| **`BenchmarkFirstDrawable`** (`.dng` / `.cr3` / `.exr` / `.jpg`) | 3.42 / 8.11 / 5.28 / 55.91 ms *(`v1.1.3`)* | **3.86 / 8.18 / 5.68 / 53.94 ms** | `.jpg` **-3.5%**; others near parity |
+| **`BenchmarkWICOrientDecode` (`-benchtime 3x`)** 24MP JPEG `o1/o3/o6/o8` | 95.8–97.8 ms / 138–142 MiB *(`v1.1.2`)* | **53.27 / 52.96 / 53.03 / 53.09 ms** *(`96.0–97.4 MiB`)* | **-45% time / -31% B/op** (12MP Gray `76.5 ms`, PNG `51.3 ms`, TIFF `56.5 ms`) |
+| **`BenchmarkRenderEdited5K/ungraded`** (`-benchtime 750ms`) | 2.11 ms *(`v1.1.3`)* | **2.27 ms** *(`17.42 MB / 46 allocs`)* | Parity |
+| **`BenchmarkRenderEdited5K/graded`** | 14.48–14.85 ms | **14.89 ms** *(`23.22 MB / 82 allocs`)* | Parity (expanded to 8-band HSL + 16 sliders) |
+| **`BenchmarkEncodeClipboardPNG`** | 7.47–8.08 ms | **7.62 ms** *(`620 KiB / 60 allocs`)* | Parity |
+| **`BenchmarkOpaqueExportMatte`** | 0.22–0.23 ms | **0.248 ms** *(`1.04 KiB / 37 allocs`)* | Parity |
+| **`BenchmarkLosslessWebPExport` (640×480 `EncodeBytes(".webp")`)** | 1.89–2.04 ms *(VP8L, 1.51 MB)* | **5.24 ms** *(`1.00 MiB / 47 allocs`)* | Default Q=94 now encodes pure-Go lossy **VP8 (`EncodeWebPLossy`)** instead of VP8L (**-34% B/op**) |
+| **`BenchmarkInspectorPalette`** | 364–371 µs *(9 allocs)* | **359.0 µs** *(`479 B / 9 allocs`)* | Parity (-2%) |
+| **`BenchmarkHalveSharpRGBA`** (14-bit linear Lanczos-3) | 8.93 *(opaque)* / 39.51 ms *(alpha)* | **9.05 *(opaque)* / 38.15 ms *(alpha)*** | Parity (alpha -3.4%) |
+| **`BenchmarkGalleryFilter`** (10,000 items: `""` / `im78旅`) | 142 / 447 µs *(`v1.1.0`)* | **179.0 / 489.6 µs** *(`1 / 4 allocs`)* | Composable query syntax, still `< 0.5 ms` |
+| **`BenchmarkWorkspaceFrame/viewer`** | 35.4–35.9 µs *(51 allocs)* | **42.8 µs** *(`4.77 KiB / 63 allocs`)* | +19% (culling & pixel-loupe state hooks) |
+| **`BenchmarkWorkspaceFrame/inspector`** | 129.3–130.5 µs *(85 allocs)* | **148.1 µs** *(`11.97 KiB / 116 allocs`)* | +14% (RGB Parade, GPS & EXIF editor controls) |
+| **`BenchmarkWorkspaceFrame/adjust`** | 142.4–142.8 µs *(216 allocs)* | **170.3 µs** *(`17.97 KiB / 281 allocs`)* | +19% (8-band HSL, 16 sliders, presets, LUT, spot heal) |
+| **`BenchmarkWorkspaceFrame/crop`** | 145.9–148.4 µs *(196 allocs)* | **155.2 µs** *(`13.10 KiB / 207 allocs`)* | +5% |
+| **`BenchmarkWorkspaceFrame/annotate`** | 84.2–84.8 µs *(116 allocs)* | **91.5 µs** *(`9.81 KiB / 145 allocs`)* | +8% (12 tools incl. Spotlight & text alignment) |
+| **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *(`2.80 KiB / 76 allocs`)* | +55% (filter capsules, sort track, culling badges, multi-select bar; well within 120Hz `8.33 ms` budget) |
+| **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *(`2.91 KiB / 97 allocs`)* | +32% (82 shortcuts & secondary-key controls; `< 0.14 ms`) |
+
+### 4. Cross-Platform Binary & Companion DLL Sizes (Unreleased `fac58e3`)
+
+All 6 cross-platform targets built via `scripts/build.ps1` and verified well below the **30 MiB (`31,457,280`-byte)** release cap:
+
+| Artifact | Target / Role | Exact Bytes | Size *(MiB)* | Headroom / vs `v1.2.0` |
+|---|---|---:|---:|---|
+| `aicsiy.exe` | Windows `amd64` | **21,708,800** | **20.70 MiB** | **9.30 MiB** below 30 MiB cap (+2.64 MiB / +14.6% vs `v1.2.0`) |
+| `aicsiy-windows-arm64.exe` | Windows `arm64` | **19,146,240** | **18.26 MiB** | **11.74 MiB** below 30 MiB cap |
+| `aicsiy-darwin-amd64` | macOS `amd64` | **26,235,968** | **25.02 MiB** | **4.98 MiB** below 30 MiB cap |
+| `aicsiy-darwin-arm64` | macOS `arm64` | **23,616,882** | **22.52 MiB** | **7.48 MiB** below 30 MiB cap |
+| `aicsiy-linux-amd64` | Linux `amd64` | **25,399,523** | **24.22 MiB** | **5.78 MiB** below 30 MiB cap |
+| `aicsiy-linux-arm64` | Linux `arm64` | **22,675,683** | **21.63 MiB** | **8.37 MiB** below 30 MiB cap |
+| `aicsiy-raw.dll` | Optional pure-Rust RAW engine (ABI v4) | **6,471,168** | **6.17 MiB** | **1.83 MiB** below 8 MiB DLL budget (+0.44 MiB / +7.8% vs `v1.2.0`) |
+| `aicsiy-thumb.dll` | Optional pure-Rust Explorer thumbnail DLL | **4,873,216** | **4.65 MiB** | **3.35 MiB** below 8 MiB DLL budget (streaming + BC1–BC7/BC6H + RAW + Win10/LTSC fill-in) |
 
 ## v1.2.0 vs v1.1.6 RAW, Thumbnail, Grading, Color Accuracy & Size Benchmarks
 
@@ -203,6 +290,9 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 
 | Executable | amd64 bytes | arm64 bytes |
 |---|---:|---:|
+| Windows (Unreleased `fac58e3`) | 21,708,800 *(20.70 MiB)* | 19,146,240 *(18.26 MiB)* |
+| macOS (Unreleased `fac58e3`) | 26,235,968 *(25.02 MiB)* | 23,616,882 *(22.52 MiB)* |
+| Linux (Unreleased `fac58e3`) | 25,399,523 *(24.22 MiB)* | 22,675,683 *(21.63 MiB)* |
 | Windows (`v1.2.0`) | 18,944,512 *(18.07 MiB)* | — |
 | Windows (`v1.1.6`) | 18,524,672 *(17.67 MiB)* | — |
 | Windows (`v1.1.5`) | 18,514,432 *(17.66 MiB)* | — |
@@ -226,7 +316,7 @@ Run in PowerShell from the repository root (`-p 1` avoids cross-package CPU cont
 $env:CGO_ENABLED = '0'
 go run ./scripts/patch_mygo.go
 $tags = 'mygo_nowebview,mygo_noinspector,mygo_nodownload,aicsiy_precompiled_shaders'
-go test -p 1 -modfile build/go.hdr.mod -tags $tags -run '^$' -bench . -benchmem -benchtime 350ms -count 5 ./internal/app ./internal/cache ./internal/decoder ./internal/editor ./internal/ui
+go test -p 1 -modfile build/go.hdr.mod -tags $tags -run '^$' -bench . -benchmem -benchtime 350ms -count 5 ./internal/app ./internal/cache ./internal/decoder ./internal/editor ./internal/radiance ./internal/ui
 go test -run '^$' -bench 'BenchmarkWICOrientDecode' -benchmem -benchtime 3x ./internal/decoder
 go test -modfile build/go.hdr.mod -count=1 ./...
 go test -modfile build/go.hdr.mod -tags "$tags,aicsiy_hdrtest" -count=1 ./...
