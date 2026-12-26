@@ -936,6 +936,64 @@ func mergeStartupPaths(earlyOpened bool, earlyPaths, forwarded []string) ([]stri
 	return merged, true
 }
 
+// openFileCoalescer batches burst OnOpenFile callbacks (e.g., macOS Finder multi-select opening
+// multiple files via application:openURLs:) into a single dispatch while deduplicating paths.
+type openFileCoalescer struct {
+	mu       sync.Mutex
+	delay    time.Duration
+	pending  []string
+	seen     map[string]struct{}
+	timer    *time.Timer
+	dispatch func([]string)
+}
+
+func newOpenFileCoalescer(delay time.Duration, dispatch func([]string)) *openFileCoalescer {
+	return &openFileCoalescer{
+		delay:    delay,
+		seen:     make(map[string]struct{}),
+		dispatch: dispatch,
+	}
+}
+
+func (c *openFileCoalescer) enqueue(path string) {
+	if path == "" {
+		return
+	}
+	c.mu.Lock()
+	if _, dup := c.seen[path]; !dup {
+		c.seen[path] = struct{}{}
+		c.pending = append(c.pending, path)
+	}
+	if c.timer == nil {
+		c.timer = time.AfterFunc(c.delay, c.flush)
+	}
+	c.mu.Unlock()
+}
+
+func (c *openFileCoalescer) flush() {
+	c.mu.Lock()
+	paths := c.pending
+	c.pending = nil
+	clear(c.seen)
+	c.timer = nil
+	dispatch := c.dispatch
+	c.mu.Unlock()
+	if len(paths) > 0 && dispatch != nil {
+		dispatch(paths)
+	}
+}
+
+func (c *openFileCoalescer) stop() {
+	c.mu.Lock()
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	c.pending = nil
+	clear(c.seen)
+	c.mu.Unlock()
+}
+
 func configureWindowsJumpList(zh bool) {
 	if runtime.GOOS != "windows" {
 		return
@@ -1145,6 +1203,12 @@ func main() {
 		if initScale := float64(platform.WindowScale(0)); initScale > 0 {
 			state.SyncFitProxyHint(1280, 820, initScale)
 		}
+	} else if runtime.GOOS == "darwin" {
+		initScale := float64(platform.WindowScale(0))
+		if initScale < 2.0 {
+			initScale = 2.0
+		}
+		state.SyncFitProxyHint(1280, 820, initScale)
 	}
 	var earlyOpened bool
 	if len(cliPaths) > 0 {
@@ -1259,6 +1323,21 @@ func main() {
 		})
 	}
 
+	openCoalescer := newOpenFileCoalescer(40*time.Millisecond, func(paths []string) {
+		w := host.window()
+		if w == nil {
+			pendingMu.Lock()
+			pendingPaths = append(pendingPaths, paths...)
+			pendingMu.Unlock()
+			return
+		}
+		w.Update(func() {
+			dispatchPaths(paths)
+			w.Restore()
+			w.Focus()
+		})
+	})
+
 	openIncoming := func(path string) {
 		if path == "" {
 			return
@@ -1271,11 +1350,7 @@ func main() {
 			return
 		}
 		pendingMu.Unlock()
-		w.Update(func() {
-			dispatchPaths([]string{path})
-			w.Restore()
-			w.Focus()
-		})
+		openCoalescer.enqueue(path)
 	}
 
 	triggerAction := func(act string) {
@@ -1368,6 +1443,7 @@ func main() {
 			return
 		}
 		allowClose.Store(true)
+		openCoalescer.stop()
 		recentMu.Lock()
 		if recentTimer != nil {
 			recentTimer.Stop()
@@ -1594,6 +1670,15 @@ func main() {
 		// On Windows, rsrc_windows_*.syso already registers multi-size RT_GROUP_ICON #1 on the window class.
 		if runtime.GOOS != "windows" {
 			_ = win.SetIcon(resources.IconPNG)
+		}
+		if runtime.GOOS == "darwin" {
+			_ = mygo.App.Dock.SetIcon(resources.IconPNG)
+			mygo.App.OnActivate(func(hasVisibleWindows bool) {
+				if w := host.window(); w != nil && !hasVisibleWindows {
+					w.Restore()
+					w.Focus()
+				}
+			})
 		}
 		themeMode := state.ThemeMode
 		effDark := state.EffectiveDark()

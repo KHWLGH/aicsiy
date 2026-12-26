@@ -99,7 +99,7 @@ func run() error {
 	sumFile := filepath.Join("build", "go.hdr.sum")
 
 	patchedMod := strings.TrimRight(string(goModBytes), "\r\n") +
-		fmt.Sprintf("\n\nreplace github.com/egoist/mygo => %s\n", targetDir)
+		fmt.Sprintf("\n\nreplace github.com/egoist/mygo => %q\n", filepath.ToSlash(targetDir))
 	if err := os.WriteFile(modFile, []byte(patchedMod), 0o644); err != nil {
 		return err
 	}

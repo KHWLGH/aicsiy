@@ -9,9 +9,11 @@ import (
 	"syscall"
 	"testing"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
-var procRtlMoveMemory = syscall.NewLazyDLL("kernel32.dll").NewProc("RtlMoveMemory")
+var procRtlMoveMemory = wincom.DLL("kernel32.dll").NewProc("RtlMoveMemory")
 
 func platformFallbackBackendName() string {
 	return "Windows WIC"

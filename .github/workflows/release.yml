@@ -93,64 +93,23 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $name = "aicsiy-${{ matrix.target }}-$arch"
             if ('${{ matrix.target }}' -eq 'darwin') {
-              $stage = "build/staging-darwin-$arch"
-              $appDir = "$stage/aicsiy.app"
-              New-Item -ItemType Directory -Force -Path "$appDir/Contents/MacOS", "$appDir/Contents/Resources", "$appDir/Contents/Frameworks" | Out-Null
-              Copy-Item "build/$name" "$appDir/Contents/MacOS/aicsiy"
-              chmod +x "$appDir/Contents/MacOS/aicsiy"
+              $pkgArgs = @(
+                './scripts/package-macos.sh',
+                '--arch', $arch,
+                '--binary', "build/$name",
+                '--version', $ver,
+                '--out-dir', 'build',
+                '--icon', 'resources/icon.png',
+                '--plist-template', 'packaging/macos/Info.plist.tmpl',
+                '--license', 'LICENSE',
+                '--notices', 'build/THIRD-PARTY-NOTICES.txt',
+                '--stage-dir', "build/staging-darwin-$arch"
+              )
               if (Test-Path -LiteralPath 'build/libaicsiy_raw.dylib' -PathType Leaf) {
-                Copy-Item 'build/libaicsiy_raw.dylib' "$appDir/Contents/Frameworks/libaicsiy_raw.dylib"
-                codesign --force --sign - "$appDir/Contents/Frameworks/libaicsiy_raw.dylib"
-                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                $pkgArgs += @('--raw-dylib', 'build/libaicsiy_raw.dylib')
               }
-              $iconset = "$stage/aicsiy.iconset"
-              New-Item -ItemType Directory -Force -Path $iconset | Out-Null
-              foreach ($sz in 16,32,128,256) {
-                sips -z $sz $sz resources/icon.png --out "$iconset/icon_${sz}x${sz}.png" | Out-Null
-              }
-              sips -z 32 32 resources/icon.png --out "$iconset/icon_16x16@2x.png" | Out-Null
-              sips -z 64 64 resources/icon.png --out "$iconset/icon_32x32@2x.png" | Out-Null
-              sips -z 256 256 resources/icon.png --out "$iconset/icon_128x128@2x.png" | Out-Null
-              iconutil -c icns $iconset -o "$appDir/Contents/Resources/aicsiy.icns"
+              bash @pkgArgs
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
-              Remove-Item $iconset -Recurse -Force
-              @"
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key><string>aicsiy</string>
-            <key>CFBundleDisplayName</key><string>aicsiy</string>
-            <key>CFBundleIdentifier</key><string>dev.aicsiy.app</string>
-            <key>CFBundleExecutable</key><string>aicsiy</string>
-            <key>CFBundleIconFile</key><string>aicsiy</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>$ver</string>
-            <key>CFBundleVersion</key><string>$ver</string>
-            <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
-            <key>NSHighResolutionCapable</key><true/>
-            <key>CFBundleDocumentTypes</key>
-            <array>
-              <dict>
-                <key>CFBundleTypeName</key><string>Image</string>
-                <key>CFBundleTypeRole</key><string>Viewer</string>
-                <key>LSItemContentTypes</key>
-                <array><string>public.image</string><string>public.archive</string></array>
-              </dict>
-            </array>
-          </dict>
-          </plist>
-          "@ | Set-Content -Path "$appDir/Contents/Info.plist" -Encoding UTF8
-              codesign --force --deep --sign - $appDir
-              if ($LASTEXITCODE) { exit $LASTEXITCODE }
-              codesign --verify --deep --strict $appDir
-              if ($LASTEXITCODE) { exit $LASTEXITCODE }
-              Copy-Item LICENSE, build/THIRD-PARTY-NOTICES.txt "$stage/"
-              $dmg = "build/aicsiy-v$ver-darwin-$arch.dmg"
-              hdiutil create -volname "aicsiy $ver" -srcfolder $stage -ov -format UDZO $dmg
-              if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $dmg).Length -gt 30MB) { throw "Packaging $dmg failed or exceeded 30 MiB" }
-              tar -czf "build/$name.tar.gz" -C $stage aicsiy.app LICENSE THIRD-PARTY-NOTICES.txt
-              if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath "build/$name.tar.gz").Length -gt 30MB) { throw "Packaging $name.tar.gz failed or exceeded 30 MiB" }
             } else {
               $stage = "build/staging-linux-$arch"
               New-Item -ItemType Directory -Force -Path "$stage/usr/bin", "$stage/usr/lib", "$stage/usr/share/applications", "$stage/usr/share/icons/hicolor/256x256/apps" | Out-Null
@@ -264,11 +223,19 @@ jobs:
             Write-Error "Tag version ($tagVer) does not match mygo.json version ($mygoVer)"
             exit 1
           }
-          $wingetSrc = Get-Content packaging/winget/aicsiy.aicsiy.yaml -Raw
-          $wm = [regex]::Match($wingetSrc, '(?m)^PackageVersion:\s*(\S+)')
-          if (-not $wm.Success -or $wm.Groups[1].Value -ne $tagVer) {
-            Write-Error "Tag version ($tagVer) does not match packaging/winget/aicsiy.aicsiy.yaml ($($wm.Groups[1].Value))"
-            exit 1
+          $wingetFiles = @(
+            'packaging/winget/aicsiy.aicsiy.yaml',
+            'packaging/winget/aicsiy.aicsiy.installer.yaml',
+            'packaging/winget/aicsiy.aicsiy.locale.en-US.yaml',
+            'packaging/winget/aicsiy.aicsiy.locale.zh-CN.yaml'
+          )
+          foreach ($wingetFile in $wingetFiles) {
+            $wingetSrc = Get-Content $wingetFile -Raw
+            $wm = [regex]::Match($wingetSrc, '(?m)^PackageVersion:\s*(\S+)')
+            if (-not $wm.Success -or $wm.Groups[1].Value -ne $tagVer) {
+              Write-Error "Tag version ($tagVer) does not match $wingetFile ($($wm.Groups[1].Value))"
+              exit 1
+            }
           }
           ./scripts/release-notes.ps1 -Version $tagVer -Repository $env:GITHUB_REPOSITORY -OutPath build/release-notes.md
 

@@ -206,7 +206,8 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context) {
 	if st.Watcher != nil {
 		st.Watcher.SuppressPath(target, 2*time.Second)
 	}
-	if a.shellExtras() == nil && !a.asyncOffloadForce {
+	host := st.Host
+	if (a.shellExtras() == nil && !a.asyncOffloadForce) || host == nil {
 		err := fn(target, dt, desc, artist, copyright)
 		finishUI(c, err)
 		return
@@ -214,16 +215,11 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context) {
 
 	s.saving = true
 	s.errMsg = ""
-	host := st.Host
 	go func() {
 		err := fn(target, dt, desc, artist, copyright)
-		if host != nil {
-			host.Update(func() {
-				finishUI(nil, err)
-			})
-		} else {
+		host.Update(func() {
 			finishUI(nil, err)
-		}
+		})
 	}()
 }
 

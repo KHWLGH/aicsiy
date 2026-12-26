@@ -663,8 +663,9 @@ func TestWave1EdgeGlitchesAllCleared(t *testing.T) {
 	st.SettingsCat = app.SettingsShortcuts
 	uiApp.shortcutFilter = tr.ScAliasesHeading
 	tt.Frame()
-	if !tt.HasText("Alt+Enter") {
-		t.Fatalf("expected filtering Secondary Keys section to list built-in aliases; texts=%v", tt.Texts())
+	wantAlias := formatPlatformShortcutText("Alt+Enter")
+	if !tt.HasText(wantAlias) {
+		t.Fatalf("expected filtering Secondary Keys section to list built-in aliases (%q); texts=%v", wantAlias, tt.Texts())
 	}
 	uiApp.shortcutFilter = ""
 	tt.Frame()

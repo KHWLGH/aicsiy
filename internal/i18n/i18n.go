@@ -828,12 +828,15 @@ type Strings struct {
 	ScAliasesSub             string
 	ScAliasShadowed          string
 	ToastScAliasShadowFmt    string
-	SetArchiveCLITitle       string
-	SetArchiveCLISub         string
-	SetArchiveCLIPlaceholder string
-	SetArchiveCLIBrowse      string
-	SetArchiveCLIClear       string
-	SetArchiveCLIInvalidErr  string
+	SetArchiveCLITitle             string
+	SetArchiveCLISub               string
+	SetArchiveCLISubUnix           string
+	SetArchiveCLIPlaceholder       string
+	SetArchiveCLIPlaceholderDarwin string
+	SetArchiveCLIPlaceholderLinux  string
+	SetArchiveCLIBrowse            string
+	SetArchiveCLIClear             string
+	SetArchiveCLIInvalidErr        string
 
 	// Wave 2: Sorting, Filtering, Gallery Multi-Select & Batch Ops
 	SortByDateTaken          string
@@ -857,8 +860,6 @@ type Strings struct {
 	GallerySelectAll         string
 	GalleryClearSelection    string
 	GallerySelectedFmt       string
-	GalleryBatchMove         string
-	GalleryBatchCopy         string
 	GalleryBatchRename       string
 	GalleryBatchConvert      string
 	GalleryBatchTrash        string
@@ -1093,6 +1094,16 @@ type Strings struct {
 	CmdEditExif            string
 	SpecDescription        string
 	SpecCopyright          string
+
+	// Platform status, RAW engine & menu labels
+	MacAppBundleManaged        string
+	MacAppBundleRequired       string
+	RAWEngineRust              string
+	RAWEngineWindowsWIC        string
+	RAWEngineBuiltinFallback   string
+	MenuToolsSubmenu           string
+	MenuExportOptions          string
+	MenuExportAnimCurrentFrame string
 }
 
 var zhStrings = Strings{
@@ -1846,12 +1857,15 @@ var zhStrings = Strings{
 	ScAliasesSub:             "默认启用；当主快捷键被重新绑定或发生冲突时自动让位",
 	ScAliasShadowed:          "已让位",
 	ToastScAliasShadowFmt:    "已将「%s」设为 %s（已停用「%s」的副键）",
-	SetArchiveCLITitle:       "自定义解压程序路径",
-	SetArchiveCLISub:         "留空自动检测 NanaZip / 7-Zip；也可指定 7z.exe 或 NanaZipC.exe 完整路径",
-	SetArchiveCLIPlaceholder: "例如 C:\\Program Files\\7-Zip\\7z.exe",
-	SetArchiveCLIBrowse:      "浏览",
-	SetArchiveCLIClear:       "清除",
-	SetArchiveCLIInvalidErr:  "路径不存在或不是可执行文件，请检查后重试",
+	SetArchiveCLITitle:             "自定义解压程序路径",
+	SetArchiveCLISub:               "留空自动检测 NanaZip / 7-Zip；也可指定 7z.exe 或 NanaZipC.exe 完整路径",
+	SetArchiveCLISubUnix:           "留空自动检测 7zz / 7z；也可指定可执行文件完整路径",
+	SetArchiveCLIPlaceholder:       "例如 C:\\Program Files\\7-Zip\\7z.exe",
+	SetArchiveCLIPlaceholderDarwin: "例如 /opt/homebrew/bin/7z",
+	SetArchiveCLIPlaceholderLinux:  "例如 /usr/bin/7z",
+	SetArchiveCLIBrowse:            "浏览",
+	SetArchiveCLIClear:             "清除",
+	SetArchiveCLIInvalidErr:        "路径不存在或不是可执行文件，请检查后重试",
 
 	// Wave 2: Sorting, Filtering, Gallery Multi-Select & Batch Ops
 	SortByDateTaken:          "拍摄时间",
@@ -1875,8 +1889,6 @@ var zhStrings = Strings{
 	GallerySelectAll:         "全选",
 	GalleryClearSelection:    "取消选择",
 	GallerySelectedFmt:       "已选 %d 项",
-	GalleryBatchMove:         "移动到…",
-	GalleryBatchCopy:         "复制到…",
 	GalleryBatchRename:       "批量重命名",
 	GalleryBatchConvert:      "批量转码",
 	GalleryBatchTrash:        "批量删除",
@@ -1973,7 +1985,7 @@ var zhStrings = Strings{
 	PixelRGBFmt:         "RGB %d, %d, %d",
 	PixelHexFmt:         "HEX %s",
 	PixelHSLFmt:         "HSL %d° %d%% %d%%",
-	PixelRulerHint:      "点击复制色值，方向键可逐像素微调",
+	PixelRulerHint:      "拖动测量像素距离，按住 Shift 吸附 0°/45°/90°",
 	PixelRulerDistFmt:   "距离 %.1f px · Δ(%d, %d) · %.1f°",
 	PixelCopyHexTip:     "点击复制当前像素色值",
 
@@ -2111,6 +2123,16 @@ var zhStrings = Strings{
 	CmdEditExif:            "编辑当前图片基础 EXIF 信息...",
 	SpecDescription:        "图像描述",
 	SpecCopyright:          "版权声明",
+
+	// Platform status, RAW engine & menu labels
+	MacAppBundleManaged:        "已通过 .app 应用包注册",
+	MacAppBundleRequired:       "需从 .app 应用包运行",
+	RAWEngineRust:              "Rust 多核 RAW",
+	RAWEngineWindowsWIC:        "Windows WIC",
+	RAWEngineBuiltinFallback:   "内置回退",
+	MenuToolsSubmenu:           "工具",
+	MenuExportOptions:          "导出选项…",
+	MenuExportAnimCurrentFrame: "导出当前帧 (PNG)…",
 }
 
 var enStrings = Strings{
@@ -2864,12 +2886,15 @@ var enStrings = Strings{
 	ScAliasesSub:             "Enabled by default; automatically yields if a primary binding conflicts",
 	ScAliasShadowed:          "Overridden",
 	ToastScAliasShadowFmt:    "Bound \"%s\" to %s (disabled \"%s\" alias)",
-	SetArchiveCLITitle:       "Custom Extractor Path",
-	SetArchiveCLISub:         "Leave blank to auto-detect NanaZip / 7-Zip, or specify path to 7z.exe / NanaZipC.exe",
-	SetArchiveCLIPlaceholder: "e.g. C:\\Program Files\\7-Zip\\7z.exe",
-	SetArchiveCLIBrowse:      "Browse",
-	SetArchiveCLIClear:       "Clear",
-	SetArchiveCLIInvalidErr:  "Path does not exist or is not a valid file",
+	SetArchiveCLITitle:             "Custom Extractor Path",
+	SetArchiveCLISub:               "Leave blank to auto-detect NanaZip / 7-Zip, or specify path to 7z.exe / NanaZipC.exe",
+	SetArchiveCLISubUnix:           "Leave blank to auto-detect 7zz / 7z, or specify full executable path",
+	SetArchiveCLIPlaceholder:       "e.g. C:\\Program Files\\7-Zip\\7z.exe",
+	SetArchiveCLIPlaceholderDarwin: "e.g. /opt/homebrew/bin/7z",
+	SetArchiveCLIPlaceholderLinux:  "e.g. /usr/bin/7z",
+	SetArchiveCLIBrowse:            "Browse",
+	SetArchiveCLIClear:             "Clear",
+	SetArchiveCLIInvalidErr:        "Path does not exist or is not a valid file",
 
 	// Wave 2: Sorting, Filtering, Gallery Multi-Select & Batch Ops
 	SortByDateTaken:          "Date Taken",
@@ -2893,8 +2918,6 @@ var enStrings = Strings{
 	GallerySelectAll:         "Select All",
 	GalleryClearSelection:    "Clear",
 	GallerySelectedFmt:       "%d selected",
-	GalleryBatchMove:         "Move To…",
-	GalleryBatchCopy:         "Copy To…",
 	GalleryBatchRename:       "Batch Rename",
 	GalleryBatchConvert:      "Batch Convert",
 	GalleryBatchTrash:        "Move to Trash",
@@ -2991,7 +3014,7 @@ var enStrings = Strings{
 	PixelRGBFmt:         "RGB %d, %d, %d",
 	PixelHexFmt:         "HEX %s",
 	PixelHSLFmt:         "HSL %d° %d%% %d%%",
-	PixelRulerHint:      "Click to copy color, use arrow keys to nudge",
+	PixelRulerHint:      "Drag to measure pixel distance, hold Shift to snap 0°/45°/90°",
 	PixelRulerDistFmt:   "Dist %.1f px · Δ(%d, %d) · %.1f°",
 	PixelCopyHexTip:     "Click to copy pixel color",
 
@@ -3129,6 +3152,16 @@ var enStrings = Strings{
 	CmdEditExif:            "Edit Basic EXIF Metadata...",
 	SpecDescription:        "Description",
 	SpecCopyright:          "Copyright",
+
+	// Platform status, RAW engine & menu labels
+	MacAppBundleManaged:        "Managed by .app bundle",
+	MacAppBundleRequired:       "Run from .app bundle",
+	RAWEngineRust:              "Rust Multi-Core RAW",
+	RAWEngineWindowsWIC:        "Windows WIC",
+	RAWEngineBuiltinFallback:   "Built-in Fallback",
+	MenuToolsSubmenu:           "Tools",
+	MenuExportOptions:          "Export with Options…",
+	MenuExportAnimCurrentFrame: "Export Current Frame (PNG)…",
 }
 
 var (

@@ -65,10 +65,10 @@
 - **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, **UltraHDR JPEG**, **Apple HDR HEIC**, and ISO 21496-1 Gain-Map AVIF; live multi-OS display ICC (Windows WCS, macOS CoreGraphics, Linux X11/colord), full ICC v4 `mAB`/`mBA`/`mpet`, ISO 18619 BPC, GPU Display ICC 3D LUTs, and linear-light Lanczos mipmaps.
 - **120Hz Quick Edit, Crop & 12-Tool Annotate**: Same-window 16-slider GPU grading (incl. Denoise & Film Grain), **Custom Presets**, **`.cube` 3D LUTs**, Tone Curves, **8-Band HSL**, non-destructive Spot Heal, cylindrical rotary straighten tick wheel, Smart Trim, EXIF Photo Frames & Corner Watermarks, **12 markup tools** (adding Spotlight & dedicated single-key tool shortcuts), and atomic overwrite guards.
 - **Dual Compare (`C`)**: Side-by-Side, Top-Bottom, Split Curtain, and **Pixel Diff Heatmap (`Shift+D`, `compareDiff` GPU shader)** with normalized Fit-relative Sync Zoom & Pan, Hold-`\` Flicker peek, Inspector A/B specs diff, and read-only safeguards.
-- **Streamlined Gallery & Batch Ops (`G`)**: Single-row 40px top bar with live search + count on the left and two compact dropdowns (`Filter ▾` for type/thumbnail size/select all & `Sort ▾` for 6 sort modes + asc/desc/reshuffle) on the right, composable filter syntax (`ext:`, `type:`, `>4k`, `<1080p`), and multi-select Batch Move/Copy/Pattern Rename/Convert/Trash/Dual Compare.
+- **Streamlined Gallery & Batch Ops (`G`)**: Single-row 40px top bar with live search + count on the left and two compact dropdowns (`Filter ▾` for type/thumbnail size/select all & `Sort ▾` for 6 sort modes + asc/desc/reshuffle) on the right, composable filter syntax (`ext:`, `type:`, `>4k`, `<1080p`), and multi-select Batch Pattern Rename/Convert/Trash/Dual Compare.
 - **Inspection, Reading & Quiet HUD Notifications**: Split **Eyedropper (`11×11` loupe, clickable `HEX`/`RGB`/`HSL`, arrow-key nudge)** & **Pixel Ruler (unobstructed canvas, `Shift` 0°/45°/90° snap, draggable endpoints, click-to-copy badge, right-click exit)** (`Shift+I`), **Dual-Page Comic/Manga Reading (`3`, LTR & Manga RTL with auto-solo spreads)**, native **System OCR** (Windows WinRT, macOS Apple Vision, Linux `tesseract`) & pure-Go **QR Code Scanner**, Inspector RGB Parade & GPS map jump, Recent Files, **quiet bottom-center single-slot HUD notices** (`1.6s` non-blocking / `5s` copyable errors, zero stacking), and **2-level nested archives with CJK multi-encoding detection** ([Archive Browsing](docs/GUIDE.md#archive-browsing)).
-- **Everyday Desktop Ergonomics & Security**: Fast `LCMapStringEx` logical sorting (pure-Go fallback on Unix), zero-lock folder watching (`SHChangeNotifyRegister` / `kqueue` / `inotify`), native OLE drag-out, OneDrive/iCloud cloud-placeholder detection, optional Windows Explorer thumbnail extension (`aicsiy-thumb.dll` streaming Seek for PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW & conditional Win10/LTSC WebP/HEIC/AVIF/JXL), Linux `.desktop` integration, in-app **Custom UI Scale (`75%–200%`)**, interactive multi-monitor **Desktop Wallpaper Crop & Framing** (Windows COM / macOS CoreGraphics + `osascript` / Linux `xrandr` + DE auto-detect), CUPS printing on macOS/Linux, official GitHub Releases HTTPS direct fail-closed SHA-256 updates (**Settings → About**), `System32` DLL search-path hardening, and **85 shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
-- **Pure-Go Single Binary & Size Discipline**: Main `aicsiy.exe` is built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies (**`20.70 MiB`** on Windows x64 with **6** embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`); optional pure-Rust companion DLLs (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) use OS/UCRT-only imports. All release builds enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
+- **Everyday Desktop Ergonomics & Security**: Fast `LCMapStringEx` logical sorting (pure-Go fallback on Unix), zero-lock folder watching (`SHChangeNotifyRegister` / `kqueue` / `inotify`), native OLE drag-out, OneDrive/iCloud cloud-placeholder detection, optional Windows Explorer thumbnail extension (`aicsiy-thumb.dll` streaming Seek for PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW & conditional Win10/LTSC WebP/HEIC/AVIF/JXL), Linux `.desktop` integration, in-app **Custom UI Scale (`75%–200%`)**, interactive multi-monitor **Desktop Wallpaper Crop & Framing** (Windows COM / macOS CoreGraphics + `osascript` / Linux `xrandr` + DE auto-detect), CUPS printing on macOS/Linux, official GitHub Releases HTTPS direct fail-closed SHA-256 updates (**Settings → About**), `System32` DLL search-path hardening, and **72 shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
+- **Pure-Go Single Binary & Size Discipline**: Main `aicsiy.exe` is built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies (**`20.77 MiB`** on Windows x64 with **6** embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`); optional pure-Rust companion DLLs (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) use OS/UCRT-only imports. All release builds enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
 
 ## Download
 
@@ -88,10 +88,10 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 
 | Document | What You Will Find |
 | :--- | :--- |
-| **[User Guide & Reference](docs/GUIDE.md)** | Installer & portable setup, all workspace modes (Dual Compare, Gallery, Batch, OCR/QR, Dual-Page, 12-Tool Annotate), nested archives, 37+11 formats, HDR/ICC, and all 85 shortcuts & gestures |
+| **[User Guide & Reference](docs/GUIDE.md)** | Installer & portable setup, all workspace modes (Dual Compare, Gallery, Batch, OCR/QR, Dual-Page, 12-Tool Annotate), nested archives, 37+11 formats, HDR/ICC, and all 72 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, rendering pipeline, 6 precompiled Kage shaders, RAW ABI v4, multi-OS ICC/patches, security hardening, build/tests & release workflow |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | `v1.2.0` vs `v1.1.6` RAW/thumbnail/grading/CIEDE2000 benchmarks plus historical memory/VRAM baselines, visual equivalence & binary sizes |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.2.1](changelog/1.2.1/en-US.md)** · [简体中文](changelog/1.2.1/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.3.0](changelog/1.3.0/en-US.md)** · [简体中文](changelog/1.3.0/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source
@@ -99,7 +99,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 Built with **Go 1.27+** (`CGO_ENABLED=0`), [`egoist/mygo`](https://github.com/egoist/mygo), **6 Precompiled Kage GPU Shaders**, **Direct3D 11 FP16 HDR**, and **Windows DWM Fluent 2 & WIC** — requiring zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (~20.70 MiB, FP16 HDR + 6 embedded DXBC shaders)
+# Windows Pure-Go release build (~20.77 MiB, FP16 HDR + 6 embedded DXBC shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Optional pure-Rust companion DLLs (aicsiy-raw.dll 6.17 MiB + aicsiy-thumb.dll 4.65 MiB)
@@ -120,7 +120,7 @@ go test -modfile build/go.hdr.mod -count=1 ./...
 ## License & Credits
 
 - **License**: Released under the [MIT License](LICENSE).
-- **Third-Party Notices**: The installer and portable ZIP include `THIRD-PARTY-NOTICES.txt` with Go component licenses. The Windows installer uses [Inno Setup](https://jrsoftware.org/isinfo.php).
+- **Third-Party Notices**: Windows installers and portable ZIPs include `THIRD-PARTY-NOTICES.txt` covering Go components and optional companion libraries (`aicsiy-raw.dll` / `aicsiy-thumb.dll`); macOS and Linux packages bundle `THIRD-PARTY-NOTICES.txt` with `libaicsiy_raw.{dylib,so}` notices inside each archive. The Windows installer uses [Inno Setup](https://jrsoftware.org/isinfo.php).
 - **UI Engine**: Built with [`egoist/mygo`](https://github.com/egoist/mygo).
 - **Name Inspiration**: Named after r-906's *"あなたしか見えないの" (All I Can See Is You)*.
 - **Sample Corpus**: High-resolution test media attributed in [testdata/samples/README.md](testdata/samples/README.md).

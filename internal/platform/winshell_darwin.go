@@ -61,8 +61,18 @@ end try`
 	return nil
 }
 
-// OpenDefaultAppsSettings opens macOS System Settings -> Desktop & Dock (fallback to System Settings app).
+// OpenDefaultAppsSettings refreshes Launch Services for the enclosing .app bundle and reveals it
+// in Finder so the user can configure default handlers via Get Info -> Open with -> Change All.
+// Outside a .app bundle, it falls back to opening System Settings.
 func OpenDefaultAppsSettings() error {
+	if exe, err := os.Executable(); err == nil {
+		if bundle, ok := findMacAppBundle(exe); ok {
+			_ = RegisterFileAssociations()
+			if err := exec.Command("open", "-R", bundle).Start(); err == nil {
+				return nil
+			}
+		}
+	}
 	const paneURL = "x-apple.systempreferences:com.apple.Desktop-Settings.extension"
 	if err := exec.Command("open", paneURL).Run(); err == nil {
 		return nil

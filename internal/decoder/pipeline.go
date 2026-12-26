@@ -275,6 +275,9 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 	o := readEXIFOrientation(data)
 	nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeFitProxyOriented(data, format, o, maxSide)
 	if nativeRGBA == nil {
+		if format == FormatJPEG || format == FormatBMP {
+			return decodeRasterFitProxyFallback(ctx, path, format, data, fileSize, modTime, o, maxSide, embeddedICC)
+		}
 		return nil, nil
 	}
 	colorProf := applyRGBAImageColorWithICC(nativeRGBA, format, data, embeddedICC)
@@ -286,6 +289,48 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 		}
 	}
 	return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, rgba), nil
+}
+
+// decodeRasterFitProxyFallback provides cross-platform FitProxy downscaling on non-Windows
+// hosts (or whenever native WIC strip-scaling is unavailable) for large static SDR JPEG/BMP files.
+func decodeRasterFitProxyFallback(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, orient, maxSide int, embeddedICC []byte) (*Asset, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, nil
+	}
+	if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil || img == nil {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	origW, origH := b.Dx(), b.Dy()
+	if _, _, ok := fitProxyDims(origW, origH, maxSide); !ok {
+		return nil, nil
+	}
+	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
+	scaled := MakePreview(img, maxSide)
+	img = nil
+	if scaled == nil {
+		return nil, nil
+	}
+	rgba := premulOwnedNRGBAToRGBA(scaled)
+	colorProf := applyRGBAImageColorWithICC(rgba, format, data, embeddedICC)
+	if orient > 1 {
+		rgba = orientToRGBA(rgba, orient)
+		if orient >= 5 {
+			origW, origH = origH, origW
+		}
+	}
+	return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, bitDepth, hasAlpha, channels, colorProf, rgba), nil
 }
 
 func buildFitProxyAsset(path string, format Format, label string, fileSize int64, modTime time.Time, origW, origH, bitDepth int, hasAlpha bool, channels int, colorProf string, rgba *image.RGBA) *Asset {

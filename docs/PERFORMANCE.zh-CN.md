@@ -68,13 +68,13 @@
 | **`BenchmarkInspectorPalette`** | 364–371 µs *(9 allocs)* | **359.0 µs** *（`479 B / 9 allocs`）* | 持平（-2%） |
 | **`BenchmarkHalveSharpRGBA`**（14 位线性光 Lanczos-3） | 8.93 *(opaque)* / 39.51 ms *(alpha)* | **9.05 *(opaque)* / 38.15 ms *(alpha)*** | 持平（alpha -3.4%） |
 | **`BenchmarkGalleryFilter`**（10,000 文件：`""` / `im78旅`） | 142 / 447 µs *(`v1.1.0`)* | **179.0 / 489.6 µs** *（`1 / 4 allocs`）* | 支持组合筛选语法，保持 `< 0.5 ms` |
-| **`BenchmarkWorkspaceFrame/viewer`** | 35.4–35.9 µs *(51 allocs)* | **42.8 µs** *（`4.77 KiB / 63 allocs`）* | +19%，新增挑片/像素取色状态检查 |
+| **`BenchmarkWorkspaceFrame/viewer`** | 35.4–35.9 µs *(51 allocs)* | **42.8 µs** *（`4.77 KiB / 63 allocs`）* | +19%，`fac58e3` 时含挑片/像素取色状态检查（挑片已于 `v1.3.0` 前精简移除） |
 | **`BenchmarkWorkspaceFrame/inspector`** | 129.3–130.5 µs *(85 allocs)* | **148.1 µs** *（`11.97 KiB / 116 allocs`）* | +14%，新增 Parade/GPS/EXIF 编辑入口 |
 | **`BenchmarkWorkspaceFrame/adjust`** | 142.4–142.8 µs *(216 allocs)* | **170.3 µs** *（`17.97 KiB / 281 allocs`）* | +19%，新增 8 色域 HSL/16 滑块/预设/LUT/点修 |
 | **`BenchmarkWorkspaceFrame/crop`** | 145.9–148.4 µs *(196 allocs)* | **155.2 µs** *（`13.10 KiB / 207 allocs`）* | +5% |
 | **`BenchmarkWorkspaceFrame/annotate`** | 84.2–84.8 µs *(116 allocs)* | **91.5 µs** *（`9.81 KiB / 145 allocs`）* | +8%，新增聚光灯等 12 工具与对齐控制 |
-| **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *（`2.80 KiB / 76 allocs`）* | +55%，新增筛选胶囊/排序条/挑片徽标/多选栏，仍远低于 120Hz `8.33 ms` 帧预算 |
-| **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *（`2.91 KiB / 97 allocs`）* | +32%，新增 82 项快捷键与副键开关，仍 `< 0.14 ms` |
+| **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *（`2.80 KiB / 76 allocs`）* | +55%，`fac58e3` 时含筛选胶囊/排序条/挑片徽标/多选栏（挑片与多行图库控件已于 `v1.3.0` 前精简移除），仍远低于 120Hz `8.33 ms` 帧预算 |
+| **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *（`2.91 KiB / 97 allocs`）* | +32%，`fac58e3` 时为 82 项快捷键与副键开关（`v1.3.0` 前精简至 72 项主快捷键），仍 `< 0.14 ms` |
 
 ### 4. 最新全平台可执行文件与伴随 DLL 体积（Unreleased `fac58e3`）
 

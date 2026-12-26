@@ -2433,9 +2433,11 @@ func (a *AppUI) buildCropComposeCard(c *myui.Context, drawerW float32) {
 					st.Viewport.Fit()
 				}
 			})
-			if cropActionBtn("qe-smart-trim", iconSmartTrim, tr.SmartTrimBtn, tr.SmartTrimTip, st.HasImage()) {
-				a.applySmartTrim(c)
-			}
+			myui.Row(c.Key("qe-smart-trim-row")).FillWidth().Children(func() {
+				if cropActionBtn("qe-smart-trim", iconSmartTrim, tr.SmartTrimBtn, tr.SmartTrimTip, st.HasImage()) {
+					a.applySmartTrim(c)
+				}
+			})
 		})
 	})
 }

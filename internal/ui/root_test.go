@@ -754,12 +754,13 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 
 	// 3. Move to Trash opens ConfirmDelete modal by default; Enter confirms and advances to 02_second.png
 	openMenu()
-	if err := tt.Click("移至回收站"); err != nil {
-		t.Fatalf("Click 移至回收站 failed: %v", err)
+	trashLabel := uiApp.tr().MenuMoveToTrash
+	if err := tt.Click(trashLabel); err != nil {
+		t.Fatalf("Click %s failed: %v", trashLabel, err)
 	}
 	tt.Frame()
 	if !uiApp.confirmDeleteOpen {
-		t.Fatal("expected confirmDeleteOpen after clicking 移至回收站 with default ConfirmDelete=true")
+		t.Fatalf("expected confirmDeleteOpen after clicking %s with default ConfirmDelete=true", trashLabel)
 	}
 	tt.Key(0, myui.KeyEnter)
 	tt.Frame()

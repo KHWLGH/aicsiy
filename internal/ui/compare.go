@@ -1999,14 +1999,8 @@ func (a *AppUI) buildCompareInspectorHeader(c *myui.Context, drawerW, cellPad, d
 			sizeDiff = fmt.Sprintf("%s / %s (%s%.0f%%)", FormatFileSize(assetA.FileSize), FormatFileSize(assetB.FileSize), sign, pctDelta)
 		}
 
-		csA := assetA.ColorProfile
-		if csA == "" {
-			csA = "sRGB"
-		}
-		csB := assetB.ColorProfile
-		if csB == "" {
-			csB = "sRGB"
-		}
+		csA := shortCompareColorName(assetA.ColorProfile)
+		csB := shortCompareColorName(assetB.ColorProfile)
 		fmtA := strings.TrimSpace(string(assetA.Format))
 		fmtB := strings.TrimSpace(string(assetB.Format))
 		fmtColorSame := fmtA == fmtB && csA == csB
@@ -2047,4 +2041,27 @@ func (a *AppUI) buildCompareInspectorHeader(c *myui.Context, drawerW, cellPad, d
 
 func (a *AppUI) buildCompareHintBarText() string {
 	return a.tr().CompareFlickerHint
+}
+
+// shortCompareColorName condenses verbose ICC profile descriptions for the narrow Compare diff row.
+func shortCompareColorName(cs string) string {
+	s := strings.TrimSpace(cs)
+	if s == "" {
+		return "sRGB"
+	}
+	low := strings.ToLower(s)
+	switch {
+	case strings.HasPrefix(low, "srgb"):
+		return "sRGB"
+	case strings.Contains(low, "display p3") || low == "p3":
+		return "Display P3"
+	case strings.Contains(low, "adobe rgb"):
+		return "Adobe RGB"
+	case strings.Contains(low, "prophoto"):
+		return "ProPhoto"
+	case strings.Contains(low, "2020"):
+		return "BT.2020"
+	}
+	s = strings.TrimSuffix(s, " (ICC)")
+	return strings.TrimSpace(s)
 }

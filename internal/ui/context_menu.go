@@ -12,24 +12,15 @@ import (
 )
 
 func toolsSubmenuTitle(lang i18n.Lang) string {
-	if lang == i18n.LangEN {
-		return "Tools"
-	}
-	return "工具"
+	return i18n.Get(lang).MenuToolsSubmenu
 }
 
 func exportOptionsMenuLabel(lang i18n.Lang) string {
-	if lang == i18n.LangEN {
-		return "Export with Options…"
-	}
-	return "导出选项…"
+	return i18n.Get(lang).MenuExportOptions
 }
 
 func animExportCurrentFrameLabel(lang i18n.Lang) string {
-	if lang == i18n.LangEN {
-		return "Export Current Frame (PNG)…"
-	}
-	return "导出当前帧 (PNG)…"
+	return i18n.Get(lang).MenuExportAnimCurrentFrame
 }
 
 const (

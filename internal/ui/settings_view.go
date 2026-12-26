@@ -228,7 +228,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			// Scrollable balanced Fluent 2 settings reading column
-			myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
+			myui.Scroll(c.Key(fmt.Sprintf("settings-scroll-%d", st.SettingsCat))).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
 				myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(30, bodyPadX, 44, bodyPadX).Children(func() {
 					myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
 						FillWidth().MaxWidth(760).Gap(22).
@@ -426,18 +426,11 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 				settingsControlRow(c, "set-win-assoc", tr.SetWinAssocTitle, segStdW == 0, func() {
 					myui.Row(c).Gap(6).AlignItems(myui.Center).Children(func() {
 						if runtime.GOOS == "darwin" {
-							statusLbl := "Run from .app bundle"
+							statusLbl := tr.MacAppBundleRequired
 							dotCol := ColorTextMuted
 							if assoc {
-								statusLbl = "Managed by .app bundle"
+								statusLbl = tr.MacAppBundleManaged
 								dotCol = ColorSuccessDot
-							}
-							if st.Lang == i18n.LangZH {
-								if assoc {
-									statusLbl = "已通过 .app 应用包注册"
-								} else {
-									statusLbl = "需从 .app 应用包运行"
-								}
 							}
 							myui.Row(c).Height(28).Padding(0, 10).Gap(7).AlignItems(myui.Center).
 								Radius(RadiusControl).Background(ColorControlFillBg).Border(1, ColorControlBorder).Shrink(0).Children(func() {
@@ -601,10 +594,10 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 				settingsControlRow(c, "set-win-rawengine", tr.SetRAWEngineTitle, segStdW == 0, func() {
 					fastRAW := decoder.HasFastRAWBackend()
 					dotCol := ColorTextMuted
-					engineName := rawFallbackEngineName(runtime.GOOS)
+					engineName := rawFallbackEngineNameForLang(st.Lang, runtime.GOOS)
 					if fastRAW {
 						dotCol = ColorSuccessDot
-						engineName = "Rust Multi-Core RAW"
+						engineName = tr.RAWEngineRust
 					}
 					myui.Row(c).Height(28).Padding(0, 10).Gap(7).AlignItems(myui.Center).
 						Radius(RadiusControl).Background(ColorControlFillBg).Border(1, ColorControlBorder).Shrink(0).Children(func() {
@@ -618,10 +611,15 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 }
 
 func rawFallbackEngineName(goos string) string {
+	return rawFallbackEngineNameForLang(i18n.LangEN, goos)
+}
+
+func rawFallbackEngineNameForLang(lang i18n.Lang, goos string) string {
+	tr := i18n.Get(lang)
 	if goos == "windows" {
-		return "Windows WIC"
+		return tr.RAWEngineWindowsWIC
 	}
-	return "Built-in Fallback"
+	return tr.RAWEngineBuiltinFallback
 }
 
 func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW float32) {
@@ -1893,6 +1891,24 @@ func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.Update
 
 var openLocalUpdateFile = platform.OpenLocalFile
 
+func archiveCLISubText(tr *i18n.Strings, goos string) string {
+	if goos == "windows" {
+		return tr.SetArchiveCLISub
+	}
+	return tr.SetArchiveCLISubUnix
+}
+
+func archiveCLIPlaceholderText(tr *i18n.Strings, goos string) string {
+	switch goos {
+	case "darwin":
+		return tr.SetArchiveCLIPlaceholderDarwin
+	case "linux":
+		return tr.SetArchiveCLIPlaceholderLinux
+	default:
+		return tr.SetArchiveCLIPlaceholder
+	}
+}
+
 func (a *AppUI) buildArchiveCLIRow(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
@@ -1934,7 +1950,7 @@ func (a *AppUI) buildArchiveCLIRow(c *myui.Context) {
 		Children(func() {
 			myui.Column(c).FillWidth().Gap(3).Children(func() {
 				myui.Text(c, tr.SetArchiveCLITitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
-				myui.Text(c, tr.SetArchiveCLISub).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
+				myui.Text(c, archiveCLISubText(tr, runtime.GOOS)).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
 			})
 
 			myui.Row(c.Key("arc-cli-controls")).FillWidth().Gap(8).AlignItems(myui.Center).Wrap().Children(func() {
@@ -1951,7 +1967,7 @@ func (a *AppUI) buildArchiveCLIRow(c *myui.Context) {
 						Grow(1).MinWidth(0).Height(30).FontSize(12.5).Padding(0).
 						Background(myui.Transparent).Border(0, myui.Transparent).
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
-						Placeholder(tr.SetArchiveCLIPlaceholder).Label(tr.SetArchiveCLITitle)
+						Placeholder(archiveCLIPlaceholderText(tr, runtime.GOOS)).Label(tr.SetArchiveCLITitle)
 					if a.archiveCLIErr == "" && inp.Focused() {
 						inpWrap.Border(1, ColorAccentBorder)
 					}

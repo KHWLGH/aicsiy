@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"io"
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -198,6 +199,9 @@ func TestPrecompiledEditorShadersMatchLiveKage(t *testing.T) {
 				}
 			}
 
+			if runtime.GOOS != "windows" {
+				t.Skip("live HLSL parity check applies to Windows D3D11 (Metal/OpenGL use different constant-buffer packing)")
+			}
 			exp, ok := any(tc.live).(precompiledShaderExporter)
 			if !ok {
 				t.Skip("live HLSL parity check requires patched mygo (-modfile build/go.hdr.mod)")

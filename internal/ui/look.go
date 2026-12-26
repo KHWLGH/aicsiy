@@ -127,15 +127,16 @@ func cmdKeySymbol() string {
 	return CurrentLookProfile().CmdSymbol
 }
 
-// formatPlatformShortcutText rewrites factory Ctrl+ shortcut labels into macOS ⌘ glyphs
+// formatPlatformShortcutText rewrites factory Ctrl+/Alt+ shortcut labels into macOS ⌘/⌥ glyphs
 // when running under LookMacOS, leaving Windows/Linux labels untouched.
 func formatPlatformShortcutText(s string) string {
-	if ActiveLook() != LookMacOS || !strings.Contains(s, "Ctrl+") {
+	if ActiveLook() != LookMacOS || (!strings.Contains(s, "Ctrl+") && !strings.Contains(s, "Alt+")) {
 		return s
 	}
 	s = strings.ReplaceAll(s, "Ctrl+Shift+", "⇧⌘")
 	s = strings.ReplaceAll(s, "Ctrl+Alt+", "⌥⌘")
 	s = strings.ReplaceAll(s, "Ctrl+", "⌘")
+	s = strings.ReplaceAll(s, "Alt+", "⌥")
 	return s
 }
 

@@ -269,11 +269,31 @@ func (a *AppUI) rebuildLoupeBitmap() {
 func (a *AppUI) disposeLoupeBitmap() {
 	pi := &a.pixelInsp
 	if pi.loupeBmp != nil {
-		pi.loupeBmp.Dispose()
+		disposeBitmapIfSupported(pi.loupeBmp)
 		pi.loupeBmp = nil
 	}
 	pi.loupeRGBA = nil
 	pi.loupeDirty = false
+}
+
+func (a *AppUI) pixelInspectorSrcImg() image.Image {
+	a.pixelInsp.mu.Lock()
+	img := a.pixelInsp.srcImg
+	a.pixelInsp.mu.Unlock()
+	return img
+}
+
+func (a *AppUI) pixelSampleValid() bool {
+	a.pixelInsp.mu.Lock()
+	v := a.pixelInsp.sampleValid
+	a.pixelInsp.mu.Unlock()
+	return v
+}
+
+func (a *AppUI) setPixelSampleValid(v bool) {
+	a.pixelInsp.mu.Lock()
+	a.pixelInsp.sampleValid = v
+	a.pixelInsp.mu.Unlock()
 }
 
 func (a *AppUI) setPixelInspectorActive(_ *myui.Context, active bool) {
@@ -285,12 +305,12 @@ func (a *AppUI) setPixelInspectorActive(_ *myui.Context, active bool) {
 	}
 	a.pixelInsp.mu.Lock()
 	a.pixelInsp.active = active
+	a.pixelInsp.sampleValid = false
 	a.pixelInsp.mu.Unlock()
 	a.pixelInsp.hoverValid = false
 	a.pixelInsp.patchValid = false
 	a.pixelInsp.barHovered = false
 	a.pixelInsp.keyNudgeActive = false
-	a.pixelInsp.sampleValid = false
 	a.pixelInsp.sampleSrc = nil
 	a.pixelInsp.loupeDirty = false
 	a.pixelInsp.pointerDown = false
@@ -327,7 +347,7 @@ func (a *AppUI) setPixelToolMode(mode PixelToolMode) {
 	a.pixelInsp.patchValid = false
 	a.pixelInsp.barHovered = false
 	a.pixelInsp.keyNudgeActive = false
-	a.pixelInsp.sampleValid = false
+	a.setPixelSampleValid(false)
 	a.pixelInsp.sampleSrc = nil
 	if mode == PixelToolEyedropper && a.pixelInsp.active && a.State != nil {
 		if _, ast, _ := a.State.CurrentAsset(); ast != nil {
@@ -356,12 +376,12 @@ func (a *AppUI) clearPixelInspectorSource() {
 	a.pixelInsp.animCacheIdx = -1
 	a.pixelInsp.animCachePos = 0
 	a.pixelInsp.animCacheImg = nil
+	a.pixelInsp.sampleValid = false
 	a.pixelInsp.mu.Unlock()
 	a.pixelInsp.hoverValid = false
 	a.pixelInsp.patchValid = false
 	a.pixelInsp.barHovered = false
 	a.pixelInsp.keyNudgeActive = false
-	a.pixelInsp.sampleValid = false
 	a.pixelInsp.sampleSrc = nil
 	a.pixelInsp.loupeDirty = false
 	if !active {
@@ -665,6 +685,10 @@ func readImagePixelFast(src image.Image, x, y int) (px color.NRGBA, isHDR bool, 
 	switch m := src.(type) {
 	case *radiance.Image:
 		idx := (y-b.Min.Y)*m.W + (x - b.Min.X)
+		if m.W <= 0 || m.H <= 0 || idx < 0 || idx >= m.W*m.H ||
+			idx >= len(m.R) || idx >= len(m.G) || idx >= len(m.B) || (m.A != nil && idx >= len(m.A)) {
+			return color.NRGBA{}, true, 0
+		}
 		lr, lg, lb, la := m.Straight(idx)
 		luma := 0.2126*lr + 0.7152*lg + 0.0722*lb
 		if luma < 0 {
@@ -894,7 +918,7 @@ func (a *AppUI) sampleFullResPixel(asset *decoder.Asset, dispRect myui.Rect, sta
 	flipH := a.State.Viewport.FlipH
 	flipV := a.State.Viewport.FlipV
 	crop := a.stageDisplayCrop()
-	if pi.hoverValid && pi.patchValid && pi.sampleValid &&
+	if pi.hoverValid && pi.patchValid && a.pixelSampleValid() &&
 		pi.sampleSrc == src && pi.imgX == pxX && pi.imgY == pxY &&
 		pi.dispPxW == dispW && pi.dispPxH == dispH &&
 		pi.sampleRot == rot && pi.sampleFlipH == flipH &&
@@ -905,13 +929,13 @@ func (a *AppUI) sampleFullResPixel(asset *decoder.Asset, dispRect myui.Rect, sta
 	}
 
 	a.samplePixelPatch(asset, src, pxX, pxY, dispW, dispH, stageX, stageY)
-	pi.sampleValid = true
 	pi.sampleSrc = src
 	pi.sampleRot = rot
 	pi.sampleFlipH = flipH
 	pi.sampleFlipV = flipV
 	pi.sampleCrop = crop
 	pi.loupeDirty = true
+	a.setPixelSampleValid(true)
 	return true
 }
 
@@ -941,7 +965,6 @@ func (a *AppUI) nudgePixelInspector(asset *decoder.Asset, dispRect myui.Rect, dx
 	cy := dispRect.Y + float32((float64(ny)+0.5)/float64(dispH))*dispRect.H
 	a.samplePixelPatch(asset, src, nx, ny, dispW, dispH, cx, cy)
 	pi := &a.pixelInsp
-	pi.sampleValid = true
 	pi.sampleSrc = src
 	pi.sampleRot = a.State.Viewport.Rotation90
 	pi.sampleFlipH = a.State.Viewport.FlipH
@@ -950,6 +973,7 @@ func (a *AppUI) nudgePixelInspector(asset *decoder.Asset, dispRect myui.Rect, dx
 	pi.loupeDirty = true
 	pi.keyNudgeActive = true
 	pi.barHovered = false
+	a.setPixelSampleValid(true)
 	return true
 }
 
@@ -957,7 +981,7 @@ func (a *AppUI) stageCoordToImagePixel(asset *decoder.Asset, dispRect myui.Rect,
 	if asset == nil || dispRect.W <= 1 || dispRect.H <= 1 {
 		return 0, 0, 0, 0, false
 	}
-	dispW, dispH = a.displayOrientedPixelDims(asset, a.pixelInsp.srcImg)
+	dispW, dispH = a.displayOrientedPixelDims(asset, a.pixelInspectorSrcImg())
 	if dispW <= 0 || dispH <= 0 {
 		return 0, 0, 0, 0, false
 	}
@@ -1007,8 +1031,8 @@ func (a *AppUI) buildPixelInspectorOverlay(
 
 	// Ensure dispPxW/dispPxH stay fresh in Ruler mode without eagerly decoding full-res pixel buffers.
 	if pi.tool == PixelToolRuler {
-		pi.dispPxW, pi.dispPxH = a.displayOrientedPixelDims(asset, pi.srcImg)
-	} else if pi.hoverValid && !pi.sampleValid {
+		pi.dispPxW, pi.dispPxH = a.displayOrientedPixelDims(asset, a.pixelInspectorSrcImg())
+	} else if pi.hoverValid && !a.pixelSampleValid() {
 		// Background full-res decode completed while cursor remained stationary: upgrade sample seamlessly.
 		a.sampleFullResPixel(asset, dispRect, pi.cursorX, pi.cursorY)
 	}

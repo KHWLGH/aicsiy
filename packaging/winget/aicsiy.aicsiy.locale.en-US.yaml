@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: aicsiy.aicsiy
-PackageVersion: 1.2.1
+PackageVersion: 1.3.0
 PackageLocale: en-US
 Publisher: aicsiy
 PublisherUrl: https://github.com/KHWLGH/aicsiy
@@ -17,7 +17,7 @@ Description: >-
   written in pure Go (CGO_ENABLED=0). Features Dark/Light/Follow System themes, Fluent 2 desktop chrome,
   read-only archive browsing, 37 supported image extensions including Photoshop PSD, AVIF, HEIC, JPEG XL,
   OpenEXR, tiled SVG, and 9 camera RAW formats, native FP16 HDR display, live GPU color grading, built-in
-  update checking, and an 11-tool annotation workspace.
+  update checking, and a 12-tool annotation workspace.
 Tags:
   - image-viewer
   - photo-viewer
@@ -26,6 +26,6 @@ Tags:
   - photo-editor
   - image-annotation
   - darkroom
-ReleaseNotesUrl: https://github.com/KHWLGH/aicsiy/releases/tag/v1.2.1
+ReleaseNotesUrl: https://github.com/KHWLGH/aicsiy/releases/tag/v1.3.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

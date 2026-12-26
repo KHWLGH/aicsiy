@@ -68,13 +68,13 @@ Serial Go microbenchmarks (`-p 1 -count 5 -modfile build/go.hdr.mod`, 5-run medi
 | **`BenchmarkInspectorPalette`** | 364–371 µs *(9 allocs)* | **359.0 µs** *(`479 B / 9 allocs`)* | Parity (-2%) |
 | **`BenchmarkHalveSharpRGBA`** (14-bit linear Lanczos-3) | 8.93 *(opaque)* / 39.51 ms *(alpha)* | **9.05 *(opaque)* / 38.15 ms *(alpha)*** | Parity (alpha -3.4%) |
 | **`BenchmarkGalleryFilter`** (10,000 items: `""` / `im78旅`) | 142 / 447 µs *(`v1.1.0`)* | **179.0 / 489.6 µs** *(`1 / 4 allocs`)* | Composable query syntax, still `< 0.5 ms` |
-| **`BenchmarkWorkspaceFrame/viewer`** | 35.4–35.9 µs *(51 allocs)* | **42.8 µs** *(`4.77 KiB / 63 allocs`)* | +19% (culling & pixel-loupe state hooks) |
+| **`BenchmarkWorkspaceFrame/viewer`** | 35.4–35.9 µs *(51 allocs)* | **42.8 µs** *(`4.77 KiB / 63 allocs`)* | +19% (culling & pixel-loupe state hooks at `fac58e3`; culling removed before `v1.3.0`) |
 | **`BenchmarkWorkspaceFrame/inspector`** | 129.3–130.5 µs *(85 allocs)* | **148.1 µs** *(`11.97 KiB / 116 allocs`)* | +14% (RGB Parade, GPS & EXIF editor controls) |
 | **`BenchmarkWorkspaceFrame/adjust`** | 142.4–142.8 µs *(216 allocs)* | **170.3 µs** *(`17.97 KiB / 281 allocs`)* | +19% (8-band HSL, 16 sliders, presets, LUT, spot heal) |
 | **`BenchmarkWorkspaceFrame/crop`** | 145.9–148.4 µs *(196 allocs)* | **155.2 µs** *(`13.10 KiB / 207 allocs`)* | +5% |
 | **`BenchmarkWorkspaceFrame/annotate`** | 84.2–84.8 µs *(116 allocs)* | **91.5 µs** *(`9.81 KiB / 145 allocs`)* | +8% (12 tools incl. Spotlight & text alignment) |
-| **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *(`2.80 KiB / 76 allocs`)* | +55% (filter capsules, sort track, culling badges, multi-select bar; well within 120Hz `8.33 ms` budget) |
-| **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *(`2.91 KiB / 97 allocs`)* | +32% (82 shortcuts & secondary-key controls; `< 0.14 ms`) |
+| **`BenchmarkWorkspaceFrame/gallery`** | 34.0–35.3 µs *(40 allocs)* | **54.4 µs** *(`2.80 KiB / 76 allocs`)* | +55% (filter capsules, sort track, culling badges, multi-select bar at `fac58e3`; culling & multi-row gallery controls streamlined/removed before `v1.3.0`; well within 120Hz `8.33 ms` budget) |
+| **`BenchmarkWorkspaceFrame/settings`** | 102.5–105 µs *(78 allocs)* | **137.6 µs** *(`2.91 KiB / 97 allocs`)* | +32% (82 shortcuts & secondary-key controls at `fac58e3`, streamlined to 72 primary shortcuts before `v1.3.0`; `< 0.14 ms`) |
 
 ### 4. Cross-Platform Binary & Companion DLL Sizes (Unreleased `fac58e3`)
 

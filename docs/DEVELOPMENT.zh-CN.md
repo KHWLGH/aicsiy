@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [6 套预编译着色器](#六套预编译着色器与体积瘦身) · [性能与安全加固](#性能设计安全加固与零-cgo-多平台集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **`20.70 MiB`**，可独立运行；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）通过 `syscall` / `purego` / COM 动态加载。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **`20.77 MiB`**，可独立运行；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）通过 `syscall` / `purego` / COM 动态加载。
 
 ## 技术栈
 
@@ -35,7 +35,7 @@ aicsiy/
 ├── changelog/                 # 分版本与未发布双语更新日志正文 (<version>/{zh-CN,en-US}.md)
 ├── cmd/aicsiy/                # 程序入口、DLL 搜索路径加固、敏感临时文件清理、窗口生命周期、CLI 秒开、命名管道 IPC、JumpList 与 PE 资源 (.syso)
 ├── docs/
-│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 85 项快捷键
+│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 72 项快捷键
 │   ├── GUIDE.zh-CN.md         # 简体中文使用手册
 │   ├── DEVELOPMENT.md         # 英文技术架构、6 套着色器、安全加固、性能与构建指南
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
@@ -43,7 +43,7 @@ aicsiy/
 │   ├── PERFORMANCE.zh-CN.md   # 简体中文桌面版性能与画质复测报告
 │   └── screenshots/           # 21 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
-│   ├── app/                   # 状态机、异步目录水合 (LCMapStringEx)、组合筛选语法、双图对比、目录监听 (watcher.go)、配置与 85 项快捷键
+│   ├── app/                   # 状态机、异步目录水合 (LCMapStringEx)、组合筛选语法、双图对比、目录监听 (watcher.go)、配置与 72 项快捷键
 │   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 2 层嵌套展开 nested.go + CJK 多编码识别 encoding.go + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
 │   ├── cache/                 # 192 MiB RingCache (PrimaryFitOnDemand、对比槽位锁定 + 单活跃 L0)、原子时间戳惰性 LRU ThumbStore (ICC 同步)、Oklab 与 RGB/Parade 直方图引擎
 │   ├── decoder/               # 37 扩展名路由、WIC 线程池、RAW ABI v4 (Windows syscall + Unix purego)、UltraHDR/Apple GainMap (gainmap.go)、OpenEXR PIZ/B44/DWA、PSD 图层回退、BigTIFF、异步栅格/SVG 瓦片与 HDR 线性 Mipmap
@@ -54,10 +54,10 @@ aicsiy/
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map、ICC v4 mAB/mBA/mpet (icc_mpe.go) 与 33³ 四面体 3D LUT
 │   ├── ui/                    # 暗房 Fluent 2 亚克力界面、单行图库（筛选/排序下拉）、compareDiff 着色器、双图对比、双页阅读、拆分取色器/标尺、底部单槽克制 HUD 提示、批处理/EXIF 编辑/OCR·QR 弹窗、12 工具标注与全窗六栏设置
 │   └── wincom/                # 零 CGO COM 虚表封装与 System32 绝对路径 DLL 加载器 (wincom.DLL)
-├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
+├── packaging/                 # Inno Setup 安装脚本 (.iss)、macOS Info.plist.tmpl 与多文件 Winget 清单
 ├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB 与 20s 回退、macOS Metal & Linux OpenGL 16-bit/FP16 与硬件线性采样、SVG.ImageRegion、DropOnUploadEvictable、IDXGIDevice3::Trim()、内嵌 DXBC、WM_QUERYENDSESSION 优雅退出与原生高刷节拍)
 ├── resources/                 # icon.png、icon.ico 与内嵌图标资源
-├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、gen_compat_fixtures.go、build.ps1、build-native.ps1、package.ps1、write-notices.ps1、release-notes.ps1、test-installer.ps1
+├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、gen_compat_fixtures.go、build.ps1、build-native.ps1、package.ps1、package-macos.sh、write-notices.ps1、release-notes.ps1、test-installer.ps1
 ├── testdata/
 │   ├── compat/                # 轻量化 37/37 全扩展名、动图、HDR、压缩包与畸形负向兼容测试集
 │   └── samples/               # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
@@ -79,7 +79,7 @@ aicsiy/
 | **`alphaGrid`** | `internal/ui` | 分辨率无关的深/浅色透明背景棋盘格着色器 |
 | **`compareDiff`** | `internal/ui` | 零额外显存 GPU 像素差异热力图着色器（直接采样双图槽位纹理，独立映射各自旋转/翻转/裁剪变换，实时渲染 `\|A - B\| × Gain` 热力图或原始 RGB 差值） |
 
-Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。当前产物体积：Windows x64 `aicsiy.exe` 为 **`20.70 MiB`**，`aicsiy-raw.dll` 为 **`6.17 MiB`**，`aicsiy-thumb.dll` 为 **`4.65 MiB`**。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[历史基准与像素对比](PERFORMANCE.zh-CN.md)
+Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。当前产物体积：Windows x64 `aicsiy.exe` 为 **`20.77 MiB`**，`aicsiy-raw.dll` 为 **`6.17 MiB`**，`aicsiy-thumb.dll` 为 **`4.65 MiB`**。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[历史基准与像素对比](PERFORMANCE.zh-CN.md)
 
 ## 性能设计、安全加固与零 CGO 多平台集成
 
@@ -100,7 +100,7 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11
 需 **Go 1.27+**（`CGO_ENABLED=0`），Windows 10/11 x64 下提供一等完整特性支持。*（提示：`testdata/samples/` 包含约 140 MiB 高分辨率 RAW/HDR 实拍测试样张，快速拉取源码建议使用 `git clone --depth=1`。）*
 
 ```powershell
-# Windows 纯 Go 完整发行编译（约 20.70 MiB，启用原生 FP16 HDR 与 6 套预编译着色器）
+# Windows 纯 Go 完整发行编译（约 20.77 MiB，启用原生 FP16 HDR 与 6 套预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB，仅依赖 OS/UCRT）
@@ -179,7 +179,7 @@ $env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
 
 在尚未安装或注册 aicsiy 的 Windows 用户账户下运行 `./scripts/test-installer.ps1`。脚本用当前程序和 `0.0.0` 版本号模拟旧安装，静默升级后检查主程序、伴随 DLL、许可文件、37 种文件关联和卸载清理。
 
-在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，交叉编译 Windows amd64 与 ARM64 伴随 DLL（`aarch64-pc-windows-gnullvm`），完成测试并打包双架构安装包与便携 ZIP，上传 `aicsiy-windows` 构建产物。推送与程序版本一致的 `v*` 标签还会构建 macOS（`arm64`/`amd64` `.dmg` 与 `.tar.gz`，内含 `libaicsiy_raw.dylib`）与 Linux（`ubuntu-latest` `amd64` 与 `ubuntu-24.04-arm` `arm64`，经 SHA-256 校验的 `appimagetool` 1.9.1 `.AppImage` 与 `.tar.gz`，内含 `libaicsiy_raw.so`），将全部桌面归档哈希追加至 `SHA256SUMS.txt`，通过 [`scripts/release-notes.ps1`](../scripts/release-notes.ps1) 生成双语发布正文并发布 GitHub Release（安装包排在最前）。
+在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，交叉编译 Windows amd64 与 ARM64 伴随 DLL（`aarch64-pc-windows-gnullvm`），完成测试并打包双架构安装包与便携 ZIP，上传 `aicsiy-windows` 构建产物。推送与程序版本一致的 `v*` 标签还会构建 macOS（`arm64`/`amd64`，通过 [`scripts/package-macos.sh`](../scripts/package-macos.sh) 与 [`packaging/macos/Info.plist.tmpl`](../packaging/macos/Info.plist.tmpl) 生成带全部 37 种图像 + 11 种压缩包 `CFBundleDocumentTypes`、`UTImportedTypeDeclarations`、`/Applications` 软链与 `libaicsiy_raw.dylib` 的 `.dmg` 和 `.tar.gz`）与 Linux（`ubuntu-latest` `amd64` 与 `ubuntu-24.04-arm` `arm64`，经 SHA-256 校验的 `appimagetool` 1.9.1 `.AppImage` 与 `.tar.gz`，内含 `libaicsiy_raw.so`），将全部桌面归档哈希追加至 `SHA256SUMS.txt`，通过 [`scripts/release-notes.ps1`](../scripts/release-notes.ps1) 生成双语发布正文并发布 GitHub Release（安装包排在最前）。
 
 ### 版本与更新日志流程
 

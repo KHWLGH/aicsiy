@@ -65,10 +65,10 @@
 - **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，原生支持 OpenEXR、PQ/HLG、**UltraHDR JPEG**、**Apple HDR HEIC** 与 ISO 21496-1 Gain-Map AVIF；搭配 Windows WCS / macOS CoreGraphics / Linux X11·colord 实时多屏 ICC、ICC v4 `mAB`/`mBA`/`mpet`、ISO 18619 黑点补偿、GPU 显示器 ICC 3D LUT 与线性光 Lanczos Mipmap。
 - **120Hz 快编、裁剪与 12 工具标注**：同窗 16 项 GPU 滑块（含降噪与胶片颗粒）、**自定义预设**、**`.cube` 3D LUT**、样条曲线、**8 色域 HSL**、无损瑕疵点修、3D 圆柱校直刻度轮、智能去白边、EXIF 相框与角落水印、**12 工具标注**（新增聚光灯及全工具单键切换）与原子保存防误覆盖。
 - **双图对比（`C`）**：支持左右并排、上下并排、卷帘叠图与 **像素差异热力图（`Shift+D`，`compareDiff` GPU 着色器）**，配备归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读保护。
-- **轻量图库与批处理（`G`）**：单行 40px 顶栏（左侧搜索框 + 数量，右侧精简为 `筛选 ▾` 与 `排序 ▾` 两个下拉面板，涵盖类型筛选、缩略图大小、全选、6 种排序与升降序/重排），支持筛选语法（`ext:` / `type:` / `>4k` / `<1080p`）以及多选批量移动/复制/模板重命名/转码导出/删除/双图对比。
+- **轻量图库与批处理（`G`）**：单行 40px 顶栏（左侧搜索框 + 数量，右侧精简为 `筛选 ▾` 与 `排序 ▾` 两个下拉面板，涵盖类型筛选、缩略图大小、全选、6 种排序与升降序/重排），支持筛选语法（`ext:` / `type:` / `>4k` / `<1080p`）以及多选批量模板重命名/转码导出/删除/双图对比。
 - **阅读分析与克制通知**：拆分重做的**取色器（`11×11` 放大镜、可点切 `HEX`/`RGB`/`HSL`、方向键微调）**与**测距标尺（无放大镜遮挡、`Shift` 0°/45°/90° 吸附、端点拖拽、点击徽章复制、右键退出）**（`Shift+I`），**双页漫画阅读（`3`，支持从左到右与日漫从右到左）**、原生**系统 OCR**（Windows WinRT、macOS Apple Vision、Linux `tesseract`）文字识别与纯 Go **二维码识别**、检查器 RGB 分量波与 GPS 地图跳转、最近打开记录、**底部居中单槽位克制 HUD 提示**（普通操作 `1.6s` 点击穿透、错误提示 `5s` 可点击复制与关闭，零堆叠），支持 2 层**嵌套压缩包与 CJK 多编码识别**（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
-- **桌面日用打磨与安全保障**：`LCMapStringEx` 高速拼音排序（Unix 纯 Go 回退）、零锁目录监听（`SHChangeNotifyRegister` / `kqueue` / `inotify`）、原生 OLE 拖出、OneDrive/iCloud 云端占位检测、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，流式 Seek 覆盖 PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW 及 Win10·LTSC 条件补位 WebP/HEIC/AVIF/JXL）、Linux `.desktop` 桌面集成、应用内自定义 UI 缩放（`75%–200%`）、多屏壁纸构图（Windows COM / macOS CoreGraphics + `osascript` / Linux `xrandr` + 桌面环境自动识别）、macOS/Linux CUPS 打印、官方 GitHub Releases HTTPS 直连 fail-closed SHA-256 安全更新（**设置 → 关于**）、`System32` DLL 搜索路径加固与 **85 项快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
-- **纯 Go 单文件与体积控制**：主程序 `aicsiy.exe` 全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖（Windows x64 **`20.70 MiB`**，内嵌 **6 套** 预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`）；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）仅依赖系统/UCRT 运行库。各平台发行产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
+- **桌面日用打磨与安全保障**：`LCMapStringEx` 高速拼音排序（Unix 纯 Go 回退）、零锁目录监听（`SHChangeNotifyRegister` / `kqueue` / `inotify`）、原生 OLE 拖出、OneDrive/iCloud 云端占位检测、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，流式 Seek 覆盖 PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW 及 Win10·LTSC 条件补位 WebP/HEIC/AVIF/JXL）、Linux `.desktop` 桌面集成、应用内自定义 UI 缩放（`75%–200%`）、多屏壁纸构图（Windows COM / macOS CoreGraphics + `osascript` / Linux `xrandr` + 桌面环境自动识别）、macOS/Linux CUPS 打印、官方 GitHub Releases HTTPS 直连 fail-closed SHA-256 安全更新（**设置 → 关于**）、`System32` DLL 搜索路径加固与 **72 项快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
+- **纯 Go 单文件与体积控制**：主程序 `aicsiy.exe` 全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖（Windows x64 **`20.77 MiB`**，内嵌 **6 套** 预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`）；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）仅依赖系统/UCRT 运行库。各平台发行产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
 
 ## 下载与安装
 
@@ -88,10 +88,10 @@
 
 | 文档 | 内容覆盖 |
 | :--- | :--- |
-| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装版与便携模式上手、全部工作区与快编/图库/批处理/OCR/双页功能、嵌套压缩包、37+11 格式与 HDR/ICC、85 项快捷键与手势 |
+| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装版与便携模式上手、全部工作区与快编/图库/批处理/OCR/双页功能、嵌套压缩包、37+11 格式与 HDR/ICC、72 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、6 套预编译着色器、RAW ABI v4、多平台 ICC/补丁、安全加固、构建测试与发版打包 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | `v1.2.0` vs `v1.1.6` RAW / 缩略图 / 调色 / CIEDE2000 显色准确度复测、历史内存与显存基线、像素等价复核与体积 |
-| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.2.1](changelog/1.2.1/zh-CN.md)** · [English](changelog/1.2.1/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.3.0](changelog/1.3.0/zh-CN.md)** · [English](changelog/1.3.0/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
 | **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张明细与来源溯源 |
 
 ## 从源码构建
@@ -99,7 +99,7 @@
 基于 **Go 1.27+**（`CGO_ENABLED=0`）、[`egoist/mygo`](https://github.com/egoist/mygo)、**6 套预编译 Kage GPU 着色器**、**Direct3D 11 FP16 HDR** 与 **Windows DWM Fluent 2 / WIC** 构建，无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（约 20.70 MiB，开启原生 FP16 HDR 与 6 套内嵌 DXBC 着色器）
+# Windows 纯 Go 发行构建（约 20.77 MiB，开启原生 FP16 HDR 与 6 套内嵌 DXBC 着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB）
@@ -120,7 +120,7 @@ go test -modfile build/go.hdr.mod -count=1 ./...
 ## 开源协议与致谢
 
 - **开源协议**：基于 [MIT License](LICENSE) 发布。
-- **第三方声明**：安装版和便携包随附 `THIRD-PARTY-NOTICES.txt`，列出所用 Go 组件的许可。Windows 安装向导由 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成。
+- **第三方声明**：Windows 安装版与便携包随附 `THIRD-PARTY-NOTICES.txt`，涵盖所用 Go 组件及可选伴随动态库（`aicsiy-raw.dll` / `aicsiy-thumb.dll`）的许可声明；macOS 与 Linux 发布包则在各自归档内附带含 `libaicsiy_raw.{dylib,so}` 许可的 `THIRD-PARTY-NOTICES.txt`。Windows 安装向导由 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成。
 - **底层引擎**：基于 [`egoist/mygo`](https://github.com/egoist/mygo) 构建。
 - **命名灵感**：源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*。
 - **样张溯源**：高分辨率测试素材版权与来源详见 [testdata/samples/README.zh-CN.md](testdata/samples/README.zh-CN.md)。

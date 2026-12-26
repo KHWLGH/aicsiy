@@ -527,43 +527,58 @@ func TestCMYKLUT17SpeedupVsPerPixelReference(t *testing.T) {
 	// Warm the 17^4 LUT cache once.
 	_, _ = ApplyCMYKICC(cm, webp)
 
-	// Measure cached 17^4 LUT path.
-	t0 := time.Now()
-	lutOut, _ := ApplyCMYKICC(cm, webp)
-	lutDur := time.Since(t0)
+	const runs = 3
 
-	// Measure multi-core per-pixel reference path (same parallelism as ApplyCMYKICC).
-	refOut := image.NewRGBA(image.Rect(0, 0, w, h))
-	t1 := time.Now()
-	runICCRows(h, func(y0, y1 int) {
-		for y := y0; y < y1; y++ {
-			srow := cm.Pix[y*cm.Stride : y*cm.Stride+w*4]
-			drow := refOut.Pix[y*refOut.Stride : y*refOut.Stride+w*4]
-			for i := 0; i < w*4; i += 4 {
-				pcs := p.A2B0.Eval([4]float64{
-					float64(srow[i+0]) / 255.0,
-					float64(srow[i+1]) / 255.0,
-					float64(srow[i+2]) / 255.0,
-					float64(srow[i+3]) / 255.0,
-				})
-				xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), p.BlackPointY, 0)
-				lin := xyzD50ToSRGB.mul(xyz)
-				drow[i+0] = srgbEncodeLUT[outLUTIndex(lin[0])]
-				drow[i+1] = srgbEncodeLUT[outLUTIndex(lin[1])]
-				drow[i+2] = srgbEncodeLUT[outLUTIndex(lin[2])]
-				drow[i+3] = 255
-			}
+	// Measure min-of-3 runs for the cached 17^4 LUT path.
+	var lutOut *image.RGBA
+	var lutDur time.Duration
+	for run := 0; run < runs; run++ {
+		t0 := time.Now()
+		lutOut, _ = ApplyCMYKICC(cm, webp)
+		d := time.Since(t0)
+		if run == 0 || d < lutDur {
+			lutDur = d
 		}
-	})
-	refDur := time.Since(t1)
+	}
+
+	// Measure min-of-3 runs for the multi-core per-pixel reference path (same parallelism as ApplyCMYKICC).
+	refOut := image.NewRGBA(image.Rect(0, 0, w, h))
+	var refDur time.Duration
+	for run := 0; run < runs; run++ {
+		t1 := time.Now()
+		runICCRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				srow := cm.Pix[y*cm.Stride : y*cm.Stride+w*4]
+				drow := refOut.Pix[y*refOut.Stride : y*refOut.Stride+w*4]
+				for i := 0; i < w*4; i += 4 {
+					pcs := p.A2B0.Eval([4]float64{
+						float64(srow[i+0]) / 255.0,
+						float64(srow[i+1]) / 255.0,
+						float64(srow[i+2]) / 255.0,
+						float64(srow[i+3]) / 255.0,
+					})
+					xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), p.BlackPointY, 0)
+					lin := xyzD50ToSRGB.mul(xyz)
+					drow[i+0] = srgbEncodeLUT[outLUTIndex(lin[0])]
+					drow[i+1] = srgbEncodeLUT[outLUTIndex(lin[1])]
+					drow[i+2] = srgbEncodeLUT[outLUTIndex(lin[2])]
+					drow[i+3] = 255
+				}
+			}
+		})
+		d := time.Since(t1)
+		if run == 0 || d < refDur {
+			refDur = d
+		}
+	}
 
 	if lutOut == nil || refOut == nil {
 		t.Fatal("nil output")
 	}
 	speedup := float64(refDur) / math.Max(float64(lutDur), 1.0)
-	t.Logf("CMYK 512x512: 17^4 cached LUT = %v, per-pixel ref = %v, speedup = %.2fx", lutDur, refDur, speedup)
+	t.Logf("CMYK 512x512 (min of %d): 17^4 cached LUT = %v, per-pixel ref = %v, speedup = %.2fx", runs, lutDur, refDur, speedup)
 	if speedup < 3.0 {
-		t.Fatalf("expected 17^4 cached CMYK LUT to be significantly faster than per-pixel ref, got %.2fx (%v vs %v)", speedup, lutDur, refDur)
+		t.Fatalf("expected 17^4 cached CMYK LUT to be significantly faster than per-pixel ref, got %.2fx (min of %d: %v vs %v)", speedup, runs, lutDur, refDur)
 	}
 }
 

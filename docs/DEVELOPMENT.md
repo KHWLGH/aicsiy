@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [6 Precompiled Shaders](#six-precompiled-shaders--binary-slimming) · [Performance & Hardening](#performance-security--zero-cgo-multi-os-integration) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is **`20.70 MiB`**, with optional pure-Rust companion DLLs (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) loaded dynamically via `syscall` / `purego` / COM.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is **`20.77 MiB`**, with optional pure-Rust companion DLLs (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) loaded dynamically via `syscall` / `purego` / COM.
 
 ## Tech Stack
 
@@ -35,7 +35,7 @@ aicsiy/
 ├── changelog/                 # Per-version & unreleased bilingual release notes (<version>/{en-US,zh-CN}.md)
 ├── cmd/aicsiy/                # Entry point, DLL search-path hardening, sensitive temp cleanup, window lifecycle, CLI fast-open, named-pipe IPC, JumpList & PE .syso resources
 ├── docs/
-│   ├── GUIDE.md               # English user manual, formats, HDR & 85 shortcuts
+│   ├── GUIDE.md               # English user manual, formats, HDR & 72 shortcuts
 │   ├── GUIDE.zh-CN.md         # Simplified Chinese user manual
 │   ├── DEVELOPMENT.md         # English architecture, 6 shaders, hardening, performance & build guide
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
@@ -43,7 +43,7 @@ aicsiy/
 │   ├── PERFORMANCE.zh-CN.md   # Simplified Chinese desktop performance & visual benchmark report
 │   └── screenshots/           # 21 headless Direct3D 11 GPU 1440×900 WebP screenshots
 ├── internal/
-│   ├── app/                   # State machine, async folder playlist (LCMapStringEx), filter syntax, Dual Compare, dir watcher (watcher.go), settings & 85 shortcuts
+│   ├── app/                   # State machine, async folder playlist (LCMapStringEx), filter syntax, Dual Compare, dir watcher (watcher.go), settings & 72 shortcuts
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 2-level nested.go + CJK encoding.go + 7z/NanaZip CLI + AES-256-GCM spill cache)
 │   ├── cache/                 # 192 MiB RingCache (PrimaryFitOnDemand, pinned compare slot & single-active L0), atomic-tick lazy-LRU ThumbStore (ICC synced), Oklab & RGB/Parade histograms
 │   ├── decoder/               # 37-extension router, WIC COM pool, RAW ABI v4 (Windows syscall + Unix purego), UltraHDR/Apple GainMap (gainmap.go), OpenEXR PIZ/B44/DWA, PSD layer fallback, BigTIFF, async raster/SVG tiles & HDR linear mipmaps
@@ -54,10 +54,10 @@ aicsiy/
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map, ICC v4 mAB/mBA/mpet (icc_mpe.go) & 33³ tetrahedral 3D LUT
 │   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, single-row Gallery (Filter/Sort popovers), compareDiff shader, Dual Compare, Dual-Page reading, split Eyedropper/Ruler, single-slot quiet HUD notices, Batch/EXIF/OCR·QR modals, 12-tool Annotate & 6-pane Settings
 │   └── wincom/                # Zero-CGO COM vtable helpers & absolute System32 DLL loader (wincom.DLL)
-├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
+├── packaging/                 # Inno Setup installer (.iss), macOS Info.plist.tmpl & multi-file Winget manifests
 ├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB + 20s revert, macOS Metal & Linux OpenGL 16-bit/FP16 & HW linear sampling, SVG.ImageRegion, DropOnUploadEvictable, IDXGIDevice3::Trim(), embedded DXBC, WM_QUERYENDSESSION graceful shutdown & native-Hz pacing)
 ├── resources/                 # icon.png, icon.ico & embedded icon assets
-├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, gen_compat_fixtures.go, build.ps1, build-native.ps1, package.ps1, write-notices.ps1, release-notes.ps1, test-installer.ps1
+├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, gen_compat_fixtures.go, build.ps1, build-native.ps1, package.ps1, package-macos.sh, write-notices.ps1, release-notes.ps1, test-installer.ps1
 ├── testdata/
 │   ├── compat/                # Lightweight 37/37 extension compatibility, animated, HDR, archive & malformed fixtures
 │   └── samples/               # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
@@ -79,7 +79,7 @@ Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
 | **`compareDiff`** | `internal/ui` | Zero-extra-VRAM GPU pixel difference heatmap shader sampling both Compare slots directly with independent rotation/flip/crop transforms to output `\|A - B\| × Gain` thermal heatmaps or raw RGB diffs |
 
-Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. Current binary sizes: Windows x64 `aicsiy.exe` is **`20.70 MiB`**, `aicsiy-raw.dll` is **`6.17 MiB`**, and `aicsiy-thumb.dll` is **`4.65 MiB`**. Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Historical benchmark and pixel comparison results](PERFORMANCE.md)
+Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. Current binary sizes: Windows x64 `aicsiy.exe` is **`20.77 MiB`**, `aicsiy-raw.dll` is **`6.17 MiB`**, and `aicsiy-thumb.dll` is **`4.65 MiB`**. Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Historical benchmark and pixel comparison results](PERFORMANCE.md)
 
 ## Performance, Security & Zero-CGO Multi-OS Integration
 
@@ -100,7 +100,7 @@ Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-c
 Requires **Go 1.27+** (`CGO_ENABLED=0`) on Windows 10/11 x64 for Tier-1 features. *(Tip: `testdata/samples/` contains ~140 MiB of real high-resolution RAW/HDR test images; use `git clone --depth=1` for a faster checkout.)*
 
 ```powershell
-# Windows Pure-Go Release Build (~20.70 MiB, FP16 HDR & 6 Precompiled Shaders)
+# Windows Pure-Go Release Build (~20.77 MiB, FP16 HDR & 6 Precompiled Shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Optional pure-Rust companion DLLs (aicsiy-raw.dll 6.17 MiB & aicsiy-thumb.dll 4.65 MiB, OS/UCRT-only imports)
@@ -179,7 +179,7 @@ In PowerShell on Windows x64, set `ISCC_PATH` to your Inno Setup 7 compiler or p
 
 Run `./scripts/test-installer.ps1` in a Windows profile without an existing aicsiy installation or registration. It simulates a previous installation using the current binary and version `0.0.0`, upgrades silently, then checks the executable, companion DLLs, license files, 37 file associations, and uninstall cleanup.
 
-Select **Actions → Release → Run workflow** on GitHub to download and verify Inno Setup 7.1.1 x64, cross-build Windows amd64 & ARM64 companion DLLs (`aarch64-pc-windows-gnullvm`), run Windows tests, package both installers & both portable ZIPs, and upload the `aicsiy-windows` artifact. Pushing a `v*` tag matching the application version also builds macOS (`arm64`/`amd64` `.dmg` + `.tar.gz` with `libaicsiy_raw.dylib`) and Linux (`ubuntu-latest` `amd64` & `ubuntu-24.04-arm` `arm64` `.AppImage` via SHA-256-verified `appimagetool` 1.9.1 + `.tar.gz` with `libaicsiy_raw.so`), appends all desktop hashes to `SHA256SUMS.txt`, renders bilingual release notes via [`scripts/release-notes.ps1`](../scripts/release-notes.ps1), and publishes the GitHub Release (installers listed first).
+Select **Actions → Release → Run workflow** on GitHub to download and verify Inno Setup 7.1.1 x64, cross-build Windows amd64 & ARM64 companion DLLs (`aarch64-pc-windows-gnullvm`), run Windows tests, package both installers & both portable ZIPs, and upload the `aicsiy-windows` artifact. Pushing a `v*` tag matching the application version also builds macOS (`arm64`/`amd64` `.dmg` + `.tar.gz` via [`scripts/package-macos.sh`](../scripts/package-macos.sh) and [`packaging/macos/Info.plist.tmpl`](../packaging/macos/Info.plist.tmpl) with all 37 image + 11 archive `CFBundleDocumentTypes`, `UTImportedTypeDeclarations`, `/Applications` symlink, and `libaicsiy_raw.dylib`) and Linux (`ubuntu-latest` `amd64` & `ubuntu-24.04-arm` `arm64` `.AppImage` via SHA-256-verified `appimagetool` 1.9.1 + `.tar.gz` with `libaicsiy_raw.so`), appends all desktop hashes to `SHA256SUMS.txt`, renders bilingual release notes via [`scripts/release-notes.ps1`](../scripts/release-notes.ps1), and publishes the GitHub Release (installers listed first).
 
 ### Versioning & Changelog Workflow
 

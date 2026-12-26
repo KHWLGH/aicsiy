@@ -46,7 +46,7 @@ aicsiy loads aicsiy-raw.dll dynamically via Windows LoadLibrary/GetProcAddress (
 Core components in aicsiy-raw.dll:
 - rawler 0.8 (https://github.com/dnglab/dnglab) — LGPL-2.1-only
 - rayon 1.x — MIT OR Apache-2.0
-Because it is distributed as a separate replaceable companion DLL, users may replace aicsiy-raw.dll with a modified compatible build implementing the documented 3-function ABI.
+Because it is distributed as a separate replaceable companion DLL, users may replace aicsiy-raw.dll with a modified compatible build implementing the documented ABI v4 interface.
 "@
         }
         if ((Test-Path -LiteralPath 'tools/winthumb/Cargo.toml') -and ((Test-Path -LiteralPath 'build/aicsiy-thumb.dll') -or (Test-Path -LiteralPath 'build/aicsiy-thumb-arm64.dll'))) {
@@ -69,7 +69,7 @@ aicsiy loads libaicsiy_raw.dylib dynamically via purego (dlopen/dlsym, CGO_ENABL
 Core components in libaicsiy_raw.dylib:
 - rawler 0.8 (https://github.com/dnglab/dnglab) — LGPL-2.1-only
 - rayon 1.x — MIT OR Apache-2.0
-Because it is distributed as a separate replaceable companion library, users may replace libaicsiy_raw.dylib with a modified compatible build implementing the documented ABI.
+Because it is distributed as a separate replaceable companion library, users may replace libaicsiy_raw.dylib with a modified compatible build implementing the documented ABI v4 interface.
 "@
     } elseif ($TargetOS -eq 'linux' -and (Test-Path -LiteralPath 'tools/winraw/Cargo.toml') -and (Test-Path -LiteralPath 'build/libaicsiy_raw.so')) {
         $companionNotes += @"
@@ -78,7 +78,7 @@ aicsiy loads libaicsiy_raw.so dynamically via purego (dlopen/dlsym, CGO_ENABLED=
 Core components in libaicsiy_raw.so:
 - rawler 0.8 (https://github.com/dnglab/dnglab) — LGPL-2.1-only
 - rayon 1.x — MIT OR Apache-2.0
-Because it is distributed as a separate replaceable companion library, users may replace libaicsiy_raw.so with a modified compatible build implementing the documented ABI.
+Because it is distributed as a separate replaceable companion library, users may replace libaicsiy_raw.so with a modified compatible build implementing the documented ABI v4 interface.
 "@
     }
     if ($companionNotes.Count -gt 0) {

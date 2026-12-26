@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	"aicsiy/internal/editor"
 )
@@ -341,5 +343,45 @@ func TestSupportsDesktopShellAndAppImageRelaunch(t *testing.T) {
 	}
 	if got := resolveRelaunchExecutable("darwin", "/Applications/aicsiy.app/Contents/MacOS/aicsiy", fakeAppImage); got != "/Applications/aicsiy.app/Contents/MacOS/aicsiy" {
 		t.Fatalf("non-linux must ignore APPIMAGE, got %q", got)
+	}
+}
+
+func TestOpenFileCoalescerBatchesAndDedups(t *testing.T) {
+	var mu sync.Mutex
+	var batches [][]string
+	done := make(chan struct{}, 2)
+	c := newOpenFileCoalescer(25*time.Millisecond, func(paths []string) {
+		mu.Lock()
+		batches = append(batches, append([]string(nil), paths...))
+		mu.Unlock()
+		done <- struct{}{}
+	})
+	defer c.stop()
+
+	c.enqueue("")
+	c.enqueue("/tmp/a.jpg")
+	c.enqueue("/tmp/b.png")
+	c.enqueue("/tmp/a.jpg")
+	c.enqueue("/tmp/c.webp")
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for coalesced batch")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"/tmp/a.jpg", "/tmp/b.png", "/tmp/c.webp"}
+	if len(batches) != 1 || !reflect.DeepEqual(batches[0], want) {
+		t.Fatalf("batches = %v, want [%v]", batches, want)
+	}
+
+	// Enqueue then stop must discard pending paths without firing.
+	c.enqueue("/tmp/never.jpg")
+	c.stop()
+	time.Sleep(50 * time.Millisecond)
+	if len(batches) != 1 {
+		t.Fatalf("expected stopped coalescer not to dispatch, got %d batches", len(batches))
 	}
 }
