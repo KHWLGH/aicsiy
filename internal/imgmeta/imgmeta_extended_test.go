@@ -173,3 +173,55 @@ func TestReadPSDAndJXRExif(t *testing.T) {
 		t.Fatalf("JXR EXIF read mismatch: ok=%v fields=%+v", ok, fJXR)
 	}
 }
+
+func TestILOCOffsetWraparoundAndIFD1Bounds(t *testing.T) {
+	// iloc v1, offSize=8, lenSize=4, baseOffSize=8, idxSize=0, itemCount=1, id=1, cm=0 (then cm=1),
+	// baseOff=math.MaxUint64, extOff=1, extLen=8.
+	buildILOC := func(cm byte, baseOff, extOff uint64) []byte {
+		var b bytes.Buffer
+		b.Write([]byte{1, 0, 0, 0}) // version=1, flags=0
+		b.WriteByte(0x84)           // offSize=8, lenSize=4
+		b.WriteByte(0x80)           // baseOffSize=8, idxSize=0
+		_ = binary.Write(&b, binary.BigEndian, uint16(1))
+		_ = binary.Write(&b, binary.BigEndian, uint16(1))
+		_ = binary.Write(&b, binary.BigEndian, uint16(cm))
+		_ = binary.Write(&b, binary.BigEndian, uint16(0))
+		_ = binary.Write(&b, binary.BigEndian, baseOff)
+		_ = binary.Write(&b, binary.BigEndian, uint16(1))
+		_ = binary.Write(&b, binary.BigEndian, extOff)
+		_ = binary.Write(&b, binary.BigEndian, uint32(8))
+		return b.Bytes()
+	}
+
+	cm0 := buildILOC(0, math.MaxUint64, 1)
+	if got, ok := readILOCItem(bytes.NewReader(cm0), 0, int64(len(cm0)), 1, 0, 0, int64(len(cm0))); ok || got != nil {
+		t.Fatalf("readILOCItem(cm=0 wraparound) = (%v, %v), want (nil, false)", got, ok)
+	}
+	cm1 := buildILOC(1, math.MaxUint64-4, 8)
+	if got, ok := readILOCItem(bytes.NewReader(cm1), 0, int64(len(cm1)), 1, 4, int64(len(cm1)), int64(len(cm1))); ok || got != nil {
+		t.Fatalf("readILOCItem(cm=1 wraparound) = (%v, %v), want (nil, false)", got, ok)
+	}
+
+	// IFD1 with thumbOff + thumbLen overflowing uint32 must return nil safely.
+	le := binary.LittleEndian
+	var tiff bytes.Buffer
+	tiff.Write([]byte{'I', 'I', 0x2A, 0x00})
+	_ = binary.Write(&tiff, le, uint32(8))
+	// IFD0: 0 entries, nextIFD = 14
+	_ = binary.Write(&tiff, le, uint16(0))
+	_ = binary.Write(&tiff, le, uint32(14))
+	// IFD1 @ 14: 2 entries
+	_ = binary.Write(&tiff, le, uint16(2))
+	_ = binary.Write(&tiff, le, uint16(0x0201))
+	_ = binary.Write(&tiff, le, uint16(4))
+	_ = binary.Write(&tiff, le, uint32(1))
+	_ = binary.Write(&tiff, le, uint32(0xFFFFFFF0))
+	_ = binary.Write(&tiff, le, uint16(0x0202))
+	_ = binary.Write(&tiff, le, uint16(4))
+	_ = binary.Write(&tiff, le, uint32(1))
+	_ = binary.Write(&tiff, le, uint32(32))
+	_ = binary.Write(&tiff, le, uint32(0))
+	if got := extractIFD1ThumbBytes(tiff.Bytes()); got != nil {
+		t.Fatalf("extractIFD1ThumbBytes(overflow) = %v, want nil", got)
+	}
+}

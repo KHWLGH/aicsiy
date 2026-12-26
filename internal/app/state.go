@@ -1189,6 +1189,15 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 	s.clearPendingHydration()
 	s.Cache.RenameReady(cur, dst)
 	s.Playlist.RenamePath(cur, dst)
+	s.pageDimsMu.Lock()
+	if s.pageDims != nil {
+		oldKey := platform.PathKey(cur)
+		if d, ok := s.pageDims[oldKey]; ok {
+			delete(s.pageDims, oldKey)
+			s.pageDims[platform.PathKey(dst)] = d
+		}
+	}
+	s.pageDimsMu.Unlock()
 	if s.CullingMarks != nil {
 		s.CullingMarks.Rename(cur, dst)
 	}
@@ -2458,6 +2467,11 @@ func (s *State) RemovePathFromPlaylist(path string) {
 	if s.CullingMarks != nil {
 		s.CullingMarks.Clear(path)
 	}
+	s.pageDimsMu.Lock()
+	if s.pageDims != nil {
+		delete(s.pageDims, platform.PathKey(path))
+	}
+	s.pageDimsMu.Unlock()
 	_, hasMore, activeRemoved := s.Playlist.RemovePath(path)
 	if !hasMore {
 		s.CloseImage()

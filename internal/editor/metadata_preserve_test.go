@@ -1047,3 +1047,26 @@ func TestHDRCLLIAndMDCVPassthroughPNGAVIFHEIC(t *testing.T) {
 		t.Fatalf("StripEXIF HDR PNG mismatch: exif=%d clli=%x mdcv=%x", len(sm.EXIF), sm.CLLI, sm.MDCV)
 	}
 }
+
+func TestTIFFMetadataOffsetOverflowSafety(t *testing.T) {
+	le := binary.LittleEndian
+	var tiff bytes.Buffer
+	tiff.Write([]byte{'I', 'I', 0x2A, 0x00})
+	_ = binary.Write(&tiff, le, uint32(8))
+	// IFD0 with 1 entry: Artist (0x013B), ASCII, count=32, offset=0xFFFFFFF0 (overflows uint32/32-bit int)
+	_ = binary.Write(&tiff, le, uint16(1))
+	_ = binary.Write(&tiff, le, uint16(0x013B))
+	_ = binary.Write(&tiff, le, uint16(2))
+	_ = binary.Write(&tiff, le, uint32(32))
+	_ = binary.Write(&tiff, le, uint32(0xFFFFFFF0))
+	_ = binary.Write(&tiff, le, uint32(0))
+	if got := ReadEditableEXIF(tiff.Bytes()); got.Artist != "" {
+		t.Fatalf("expected empty Artist for overflowing offset, got %q", got.Artist)
+	}
+	if meta := extractTIFFMetadata(tiff.Bytes()); len(meta.ICC) != 0 || len(meta.XMP) != 0 {
+		t.Fatalf("expected empty metadata for overflowing TIFF tag, got %+v", meta)
+	}
+	if got := StripEXIFThumbnail(tiff.Bytes()); len(got) != tiff.Len() {
+		t.Fatalf("StripEXIFThumbnail changed length unexpectedly: %d != %d", len(got), tiff.Len())
+	}
+}

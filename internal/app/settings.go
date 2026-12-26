@@ -584,7 +584,9 @@ func LoadSettings(path string) Settings {
 	cfg.PreserveMetaCustomized = false
 	cfg.ConfirmDeleteCustomized = false
 	cfg.LoopNavCustomized = false
-	_ = json.Unmarshal(data, &cfg)
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return DefaultSettings()
+	}
 	cfg.Sanitize()
 	return cfg
 }

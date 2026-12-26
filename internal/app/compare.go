@@ -551,8 +551,8 @@ func SyncCompareViewport(
 	insets SafeInsets,
 ) {
 	if src == nil || dst == nil ||
-		srcImgW <= 0 || srcImgH <= 0 || dstImgW <= 0 || dstImgH <= 0 ||
-		srcPaneW <= 0 || srcPaneH <= 0 || dstPaneW <= 0 || dstPaneH <= 0 {
+		!isFinitePos32(srcImgW) || !isFinitePos32(srcImgH) || !isFinitePos32(dstImgW) || !isFinitePos32(dstImgH) ||
+		!isFinitePos32(srcPaneW) || !isFinitePos32(srcPaneH) || !isFinitePos32(dstPaneW) || !isFinitePos32(dstPaneH) {
 		return
 	}
 	if src.FitMode {
@@ -585,7 +585,7 @@ func SyncCompareViewport(
 
 // TransferCompareLayout preserves FitMode or normalized Fit-relative zoom/pan when switching pane geometry.
 func TransferCompareLayout(v *Viewport, oldW, oldH, newW, newH, imgW, imgH float32, oldInsets, newInsets SafeInsets) {
-	if v == nil || imgW <= 0 || imgH <= 0 || oldW <= 0 || oldH <= 0 || newW <= 0 || newH <= 0 {
+	if v == nil || !isFinitePos32(imgW) || !isFinitePos32(imgH) || !isFinitePos32(oldW) || !isFinitePos32(oldH) || !isFinitePos32(newW) || !isFinitePos32(newH) {
 		return
 	}
 	if v.FitMode {

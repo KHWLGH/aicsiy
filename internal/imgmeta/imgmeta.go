@@ -794,7 +794,7 @@ func extractIFD1ThumbBytes(t []byte) []byte {
 			thumbLen = readInlineUint(bo, typ, t[e+8:e+12])
 		}
 	}
-	if thumbOff == 0 || thumbLen < 16 || int(thumbOff)+int(thumbLen) > len(t) {
+	if thumbOff == 0 || thumbLen < 16 || uint64(thumbOff) > uint64(len(t)) || uint64(thumbLen) > uint64(len(t))-uint64(thumbOff) {
 		return nil
 	}
 	cand := t[thumbOff : thumbOff+thumbLen]
@@ -1737,15 +1737,23 @@ func readILOCItem(r io.ReadSeeker, start, end int64, targetID uint32, idatStart,
 			}
 			var absOff int64
 			if constructionMethod == 1 {
-				if idatStart == 0 || idatStart+int64(baseOff+extOff)+int64(extLen) > idatEnd {
+				if idatStart == 0 || idatEnd < idatStart {
+					return nil, false
+				}
+				idatLen := uint64(idatEnd - idatStart)
+				if baseOff > idatLen || extOff > idatLen-baseOff || extLen > idatLen-baseOff-extOff {
 					return nil, false
 				}
 				absOff = idatStart + int64(baseOff+extOff)
 			} else {
-				absOff = int64(baseOff + extOff)
-				if absOff < 0 || absOff+int64(extLen) > fileSize {
+				if fileSize < 0 {
 					return nil, false
 				}
+				limit := uint64(fileSize)
+				if baseOff > limit || extOff > limit-baseOff || extLen > limit-baseOff-extOff {
+					return nil, false
+				}
+				absOff = int64(baseOff + extOff)
 			}
 			chunk := make([]byte, extLen)
 			if _, err := r.Seek(absOff, io.SeekStart); err != nil {

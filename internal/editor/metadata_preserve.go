@@ -531,11 +531,11 @@ func extractTIFFMetadata(data []byte) SourceMetadata {
 		off += 12
 		switch tag {
 		case 34675: // ICC Profile
-			if valCount >= 128 && valOff >= 8 && valOff+valCount <= len(data) {
+			if valCount >= 128 && valOff >= 8 && uint64(valOff) <= uint64(len(data)) && uint64(valCount) <= uint64(len(data))-uint64(valOff) {
 				meta.ICC = bytes.Clone(data[valOff : valOff+valCount])
 			}
 		case 700: // XMP
-			if valCount > 0 && valOff >= 8 && valOff+valCount <= len(data) {
+			if valCount > 0 && valOff >= 8 && uint64(valOff) <= uint64(len(data)) && uint64(valCount) <= uint64(len(data))-uint64(valOff) {
 				meta.XMP = bytes.Clone(data[valOff : valOff+valCount])
 			}
 		}
@@ -778,7 +778,7 @@ func StripEXIFThumbnail(tiff []byte) []byte {
 			}
 			off += 12
 		}
-		if thumbOff >= 8 && thumbLen > 0 && thumbOff+thumbLen <= len(out) {
+		if thumbOff >= 8 && thumbLen > 0 && uint64(thumbOff) <= uint64(len(out)) && uint64(thumbLen) <= uint64(len(out))-uint64(thumbOff) {
 			clear(out[thumbOff : thumbOff+thumbLen])
 		}
 	}
@@ -2689,11 +2689,11 @@ func readEditableEXIFFromTIFF(tiff []byte) EditableEXIF {
 		if cnt <= 4 {
 			raw = valField[:cnt]
 		} else {
-			off := int(bo.Uint32(valField))
-			if off < 8 || off+int(cnt) > len(tiff) {
+			off := uint64(bo.Uint32(valField))
+			if off < 8 || off > uint64(len(tiff)) || uint64(cnt) > uint64(len(tiff))-off {
 				return ""
 			}
-			raw = tiff[off : off+int(cnt)]
+			raw = tiff[int(off) : int(off)+int(cnt)]
 		}
 		if idx := bytes.IndexByte(raw, 0); idx >= 0 {
 			raw = raw[:idx]
