@@ -133,9 +133,9 @@ Root: HKA; Subkey: "Software\Classes\.{#Extension}\OpenWithProgids"; ValueType: 
 #endsub
 #for {Remaining = Extensions + " "; Len(Remaining) > 0; Remaining = Copy(Remaining, Pos(" ", Remaining) + 1, Len(Remaining))} RegisterExtension
 
-Root: HKA; Subkey: "Software\Classes\.cbz\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
-Root: HKA; Subkey: "Software\Classes\.cbr\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
-Root: HKA; Subkey: "Software\Classes\.cb7\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cbz\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cbr\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cb7\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
 
 Root: HKA; Subkey: "Software\Classes\.apng"; ValueType: string; ValueName: "PerceivedType"; ValueData: "image"; Tasks: registerassoc; Check: ShouldSetPerceivedTypeImage('.apng')
 Root: HKA; Subkey: "Software\Classes\.apng\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc; Check: ShouldRegisterPhotoThumb('.apng')
