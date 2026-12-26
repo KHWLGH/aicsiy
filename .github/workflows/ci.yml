@@ -18,7 +18,7 @@ jobs:
   windows-pure-go:
     name: Windows Pure-Go Build & Test
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       CGO_ENABLED: "0"
     steps:

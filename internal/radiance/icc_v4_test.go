@@ -577,7 +577,7 @@ func TestCMYKLUT17SpeedupVsPerPixelReference(t *testing.T) {
 	}
 	speedup := float64(refDur) / math.Max(float64(lutDur), 1.0)
 	t.Logf("CMYK 512x512 (min of %d): 17^4 cached LUT = %v, per-pixel ref = %v, speedup = %.2fx", runs, lutDur, refDur, speedup)
-	if speedup < 3.0 {
+	if !raceDetectorEnabled && speedup < 3.0 {
 		t.Fatalf("expected 17^4 cached CMYK LUT to be significantly faster than per-pixel ref, got %.2fx (min of %d: %v vs %v)", speedup, runs, lutDur, refDur)
 	}
 }
