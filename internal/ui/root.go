@@ -2426,7 +2426,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Eyedropper 1px/10px keyboard nudge + Enter copy; Ruler Backspace/Delete clear measurement.
-	if a.pixelInsp.active && st.Mode == app.ModeInspect && !st.Compare.Active && st.HasImage() {
+	if a.pixelInsp.active && !st.PureCanvas && st.Mode == app.ModeInspect && !st.Compare.Active && st.HasImage() {
 		if a.pixelInsp.tool == PixelToolEyedropper {
 			step := 1
 			if c.Modifiers()&myui.Shift != 0 {
@@ -2626,7 +2626,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.toggleSlideshow(c)
 		return
 	}
-	if st.Mode == app.ModeInspect && !a.pixelInsp.active && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
+	if st.Mode == app.ModeInspect && !(a.pixelInsp.active && !st.PureCanvas) && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
 		if a.togglePlayPause() {
 			a.wakeChrome()
 			return

@@ -377,11 +377,19 @@ func TestOpenFileCoalescerBatchesAndDedups(t *testing.T) {
 		t.Fatalf("batches = %v, want [%v]", batches, want)
 	}
 
-	// Enqueue then stop must discard pending paths without firing.
+	// Enqueue then stop must discard pending paths without firing, and post-stop enqueues must be ignored.
 	c.enqueue("/tmp/never.jpg")
 	c.stop()
+	c.enqueue("/tmp/after_stop.jpg")
 	time.Sleep(50 * time.Millisecond)
 	if len(batches) != 1 {
 		t.Fatalf("expected stopped coalescer not to dispatch, got %d batches", len(batches))
+	}
+	c.mu.Lock()
+	timerNil := c.timer == nil
+	pendingLen := len(c.pending)
+	c.mu.Unlock()
+	if !timerNil || pendingLen != 0 {
+		t.Fatalf("expected stopped coalescer to have nil timer and empty queue, got timerNil=%v pendingLen=%d", timerNil, pendingLen)
 	}
 }

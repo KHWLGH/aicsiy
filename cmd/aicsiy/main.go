@@ -944,6 +944,7 @@ type openFileCoalescer struct {
 	pending  []string
 	seen     map[string]struct{}
 	timer    *time.Timer
+	stopped  bool
 	dispatch func([]string)
 }
 
@@ -960,6 +961,10 @@ func (c *openFileCoalescer) enqueue(path string) {
 		return
 	}
 	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return
+	}
 	if _, dup := c.seen[path]; !dup {
 		c.seen[path] = struct{}{}
 		c.pending = append(c.pending, path)
@@ -972,6 +977,13 @@ func (c *openFileCoalescer) enqueue(path string) {
 
 func (c *openFileCoalescer) flush() {
 	c.mu.Lock()
+	if c.stopped {
+		c.timer = nil
+		c.pending = nil
+		clear(c.seen)
+		c.mu.Unlock()
+		return
+	}
 	paths := c.pending
 	c.pending = nil
 	clear(c.seen)
@@ -985,6 +997,7 @@ func (c *openFileCoalescer) flush() {
 
 func (c *openFileCoalescer) stop() {
 	c.mu.Lock()
+	c.stopped = true
 	if c.timer != nil {
 		c.timer.Stop()
 		c.timer = nil
@@ -1323,7 +1336,11 @@ func main() {
 		})
 	}
 
+	var allowClose atomic.Bool
 	openCoalescer := newOpenFileCoalescer(40*time.Millisecond, func(paths []string) {
+		if allowClose.Load() {
+			return
+		}
 		w := host.window()
 		if w == nil {
 			pendingMu.Lock()
@@ -1332,7 +1349,11 @@ func main() {
 			return
 		}
 		w.Update(func() {
+			if allowClose.Load() {
+				return
+			}
 			dispatchPaths(paths)
+			w.Show()
 			w.Restore()
 			w.Focus()
 		})
@@ -1362,6 +1383,7 @@ func main() {
 			return
 		}
 		pendingMu.Unlock()
+		w.Show()
 		w.Restore()
 		w.Focus()
 		switch act {
@@ -1403,13 +1425,13 @@ func main() {
 			} else if act != "" {
 				triggerAction(act)
 			}
+			w.Show()
 			w.Restore()
 			w.Focus()
 		})
 	})
 	releaseBootstrap()
 
-	var allowClose atomic.Bool
 	var moveMu sync.Mutex
 	var moveTimer *time.Timer
 	var dispWatchMu sync.Mutex
@@ -1657,6 +1679,40 @@ func main() {
 			if allowClose.Load() {
 				return
 			}
+			if runtime.GOOS == "darwin" {
+				if !forceNewWin {
+					e.PreventDefault()
+					hideWin := func() {
+						if win.IsFullScreen() {
+							win.SetFullScreen(false)
+						}
+						win.Hide()
+					}
+					if rootUI.RequestWindowClose(hideWin) {
+						hideWin()
+					} else {
+						win.Show()
+						win.Restore()
+						win.Focus()
+						win.Update(func() {})
+					}
+					return
+				}
+				if rootUI.RequestWindowClose(func() {
+					allowClose.Store(true)
+					mygo.App.Quit()
+				}) {
+					allowClose.Store(true)
+					mygo.App.Quit()
+				} else {
+					e.PreventDefault()
+					win.Show()
+					win.Restore()
+					win.Focus()
+					win.Update(func() {})
+				}
+				return
+			}
 			if !rootUI.RequestWindowClose(func() {
 				allowClose.Store(true)
 				win.Close()
@@ -1675,6 +1731,7 @@ func main() {
 			_ = mygo.App.Dock.SetIcon(resources.IconPNG)
 			mygo.App.OnActivate(func(hasVisibleWindows bool) {
 				if w := host.window(); w != nil && !hasVisibleWindows {
+					w.Show()
 					w.Restore()
 					w.Focus()
 				}

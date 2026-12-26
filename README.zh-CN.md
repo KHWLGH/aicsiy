@@ -80,8 +80,8 @@
 | **Windows ARM64 安装包** *（ARM 推荐）* | `aicsiy-v*-windows-arm64-setup.exe` | 面向 Windows 11 on ARM（`10.0.22000+`）的原生 ARM64 Inno Setup 7 安装包——原生安装至 64 位 `Program Files` 与原生注册表视图，随附原生 ARM64 `aicsiy.exe`、`aicsiy-raw.dll` 与 `aicsiy-thumb.dll`，支持从模拟 x64 版无缝原地迁移、Restart Manager 升级、「打开方式」/「默认应用」及资源管理器缩略图。 |
 | **Windows x64 便携版 ZIP** | `aicsiy-v*-windows-amd64-portable.zip` | 免安装便携备选。解压即用，同目录内置 `portable.txt` 与 `aicsiy-raw.dll`，`settings.json`、`presets/`、临时更新目录 `updates/`（升级后自动清理）与 `logs/` 均就近存放（6 套 DXBC 着色器已内嵌主程序），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
 | **Windows ARM64 便携版 ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | 面向 Windows on ARM 设备的免安装便携备选，包含 `portable.txt`、可选 ARM64 伴随动态库与完整许可声明。 |
-| **macOS 安装包 / 归档** | `aicsiy-v*-darwin-{arm64,amd64}.dmg` / `.tar.gz` | 纯 Go `.app` 应用包（临时签名/未公证，首次运行请在「隐私与安全性」放行或执行 `xattr -dr com.apple.quarantine`），支持 `⌘ Command` 快捷键、Apple Vision OCR、CoreGraphics 多屏 ICC 与壁纸、`kqueue` 监听、Unix 套接字单实例、`.icloud` 检测与 CUPS 打印。 |
-| **Linux 安装包 / 归档** | `aicsiy-v*-linux-{amd64,arm64}.AppImage` / `.tar.gz` | 纯 Go 桌面构建，含 `.desktop` 桌面集成、`inotify`+`epoll` 目录监听、Unix 套接字单实例、X11/`colord` ICC、可选 `tesseract` OCR / CUPS `lp` / `xrandr` 壁纸与 GTK 3 / OpenGL 渲染。 |
+| **macOS 安装包 / 归档** | `aicsiy-v*-darwin-{arm64,amd64}.dmg` / `aicsiy-darwin-{arm64,amd64}.tar.gz` | 面向 macOS 13+ 的纯 Go `.app` 应用包（临时签名/未公证，首次运行请在「隐私与安全性」放行或执行 `xattr -dr com.apple.quarantine`），支持 `⌘ Command` 快捷键、Apple Vision OCR、CoreGraphics 多屏 ICC 与壁纸、`kqueue` 监听、Unix 套接字单实例、`.icloud` 检测与 CUPS 打印。 |
+| **Linux 安装包 / 归档** | `aicsiy-v*-linux-{amd64,arm64}.AppImage` / `aicsiy-linux-{amd64,arm64}.tar.gz` | 纯 Go 桌面构建，含 `.desktop` 桌面集成、`inotify`+`epoll` 目录监听、Unix 套接字单实例、X11/`colord` ICC、可选 `tesseract` OCR / CUPS `lp` / `xrandr` 壁纸与 GTK 3 / OpenGL 渲染。 |
 | **SHA-256 校验文件** | `SHA256SUMS.txt` | 各发行产物的完整性校验摘要（未签名 Windows 构建如遇 SmartScreen 提示，请先核对 SHA-256）。 |
 
 ## 文档导航

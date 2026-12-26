@@ -68,7 +68,9 @@ func OpenDefaultAppsSettings() error {
 	if exe, err := os.Executable(); err == nil {
 		if bundle, ok := findMacAppBundle(exe); ok {
 			_ = RegisterFileAssociations()
-			if err := exec.Command("open", "-R", bundle).Start(); err == nil {
+			cmd := exec.Command("open", "-R", "--", bundle)
+			if err := cmd.Start(); err == nil {
+				go func() { _ = cmd.Wait() }()
 				return nil
 			}
 		}
@@ -77,8 +79,15 @@ func OpenDefaultAppsSettings() error {
 	if err := exec.Command("open", paneURL).Run(); err == nil {
 		return nil
 	}
-	if err := exec.Command("open", "-a", "System Settings").Start(); err == nil {
+	cmd := exec.Command("open", "-a", "System Settings")
+	if err := cmd.Start(); err == nil {
+		go func() { _ = cmd.Wait() }()
 		return nil
 	}
-	return exec.Command("open", "-a", "System Preferences").Start()
+	cmd = exec.Command("open", "-a", "System Preferences")
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

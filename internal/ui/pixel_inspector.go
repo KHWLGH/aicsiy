@@ -141,6 +141,8 @@ type PixelInspectorState struct {
 	srcPage       int
 	srcImg        image.Image
 	srcLoading    bool
+	srcLoadGen    uint64
+	srcLoadCancel context.CancelFunc
 	srcLoadPath   string
 	srcLoadPage   int
 	srcFailedPath string
@@ -363,6 +365,9 @@ func (a *AppUI) togglePixelInspector(c *myui.Context) {
 func (a *AppUI) clearPixelInspectorSource() {
 	a.pixelInsp.mu.Lock()
 	active := a.pixelInsp.active
+	cancel := a.pixelInsp.srcLoadCancel
+	a.pixelInsp.srcLoadCancel = nil
+	a.pixelInsp.srcLoadGen++
 	a.pixelInsp.srcPath = ""
 	a.pixelInsp.srcPage = 0
 	a.pixelInsp.srcImg = nil
@@ -378,6 +383,9 @@ func (a *AppUI) clearPixelInspectorSource() {
 	a.pixelInsp.animCacheImg = nil
 	a.pixelInsp.sampleValid = false
 	a.pixelInsp.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	a.pixelInsp.hoverValid = false
 	a.pixelInsp.patchValid = false
 	a.pixelInsp.barHovered = false
@@ -499,38 +507,57 @@ func (a *AppUI) ensurePixelInspectorSource(asset *decoder.Asset) image.Image {
 	}
 
 	shouldStart := !a.pixelInsp.srcLoading || a.pixelInsp.srcLoadPath != asset.Path || a.pixelInsp.srcLoadPage != pageIdx
+	var prevCancel context.CancelFunc
+	var loadCtx context.Context
+	var loadCancel context.CancelFunc
+	var loadGen uint64
 	if shouldStart {
+		prevCancel = a.pixelInsp.srcLoadCancel
+		a.pixelInsp.srcLoadGen++
+		loadGen = a.pixelInsp.srcLoadGen
+		loadCtx, loadCancel = context.WithCancel(context.Background())
+		a.pixelInsp.srcLoadCancel = loadCancel
 		a.pixelInsp.srcLoading = true
 		a.pixelInsp.srcLoadPath = asset.Path
 		a.pixelInsp.srcLoadPage = pageIdx
 	}
 	a.pixelInsp.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 
 	if shouldStart {
 		targetPath := asset.Path
-		host := a.State.Host
-		go func() {
-			src, _, err := decoder.DecodeSourcePage(context.Background(), targetPath, pageIdx)
+		var host app.WindowHost
+		if a.State != nil {
+			host = a.State.Host
+		}
+		go func(ctx context.Context, cancel context.CancelFunc, gen uint64) {
+			defer cancel()
+			src, _, err := decoder.DecodeSourcePage(ctx, targetPath, pageIdx)
+			cancelled := ctx.Err() != nil
 			a.pixelInsp.mu.Lock()
-			if a.pixelInsp.srcLoadPath == targetPath && a.pixelInsp.srcLoadPage == pageIdx {
+			match := a.pixelInsp.srcLoadGen == gen && a.pixelInsp.srcLoadPath == targetPath && a.pixelInsp.srcLoadPage == pageIdx
+			if match {
 				a.pixelInsp.srcLoading = false
-				if err == nil && src != nil && a.pixelInsp.active {
+				a.pixelInsp.srcLoadCancel = nil
+				if !cancelled && err == nil && src != nil && a.pixelInsp.active {
 					a.pixelInsp.srcPath = targetPath
 					a.pixelInsp.srcPage = pageIdx
 					a.pixelInsp.srcImg = src
 					a.pixelInsp.srcFailed = false
 					a.pixelInsp.sampleValid = false
-				} else if err != nil || src == nil {
+				} else if !cancelled && (err != nil || src == nil) {
 					a.pixelInsp.srcFailed = true
 					a.pixelInsp.srcFailedPath = targetPath
 					a.pixelInsp.srcFailedPage = pageIdx
 				}
 			}
 			a.pixelInsp.mu.Unlock()
-			if host != nil {
+			if match && !cancelled && host != nil {
 				host.Update(func() {})
 			}
-		}()
+		}(loadCtx, loadCancel, loadGen)
 	}
 
 	// Transient fallback only while background full-res decode finishes (~10–40ms).

@@ -47,7 +47,7 @@
 - **RAW 加载活锁与资源回收**：修复快速翻阅 RAW 时的 `RingCache` 活锁与取消竞态、D3D11 HDR/补丁技术债与跨平台纹理释放边缘问题。
 - **对比与界面交互修复**：修复双图对比路由、焦点槽位同步、滚轮缩放弹出层焦点与触控板惯性边界、文件重命名/删除同步以及幻灯片末张提示。
 - **图库与缩略图一致性**：修复切换显示器 ICC 配置时 `ThumbStore` 缩略图未同步刷新的问题，并隔离云端占位缩略图与本地缓存 STA 线程池（新增同目录连续超时熔断器，避免断网云盘/SMB 饿死本地缩略图）。
-- **核心与界面稳定性审计修复**：修复 ICC/LUT/JXL 钳位 `NaN` 传播 panic（`clamp01F`、`parseICCTRCWithMode`、`clamp01F32`）与视口/对比 `NaN`/`Inf` 防护；修复 tar 总量、HEIC/AVIF `iloc`、`IFD1` 与 TIFF EXIF 整数溢出越界风险；修复 SVG `vectorBitmap`/`DrawVectorRegionWith` 与 `pixelInsp.active` 数据竞态；修复重命名/删除残留 `pageDims`/`animatedPaths`/`filterCache` 及损坏 `settings.json` 部分字段泄漏；修复顶底栏自动隐藏与图库快捷键缺失弹窗守卫、框选取消泄漏、对比/壁纸空指针防护、加密压缩包剪贴板敏感标记与保存体积预估缓存键缺失问题。
+- **核心与界面稳定性审计修复**：修复 ICC/LUT/JXL 钳位 `NaN` 传播 panic（`clamp01F`、`parseICCTRCWithMode`、`clamp01F32`）与视口/对比 `NaN`/`Inf` 防护；修复 tar 总量、HEIC/AVIF `iloc`、`IFD1` 与 TIFF EXIF 整数溢出越界风险；修复 SVG `vectorBitmap`/`DrawVectorRegionWith` 数据竞态；修复重命名/删除残留 `pageDims`/`animatedPaths`/`filterCache` 及损坏 `settings.json` 部分字段泄漏；修复顶底栏自动隐藏与图库快捷键缺失弹窗守卫、框选取消泄漏、对比/壁纸空指针防护、加密压缩包剪贴板敏感标记与保存体积预估缓存键缺失问题。
 - **位图释放竞态、像素检查器与发版前加固**：在 `patches/mygo-hdr.patch` 中为 `Image.Pixels()` 添加互斥锁与 `disposed` 原子守卫，并配合 `internal/raster` 像素快照避免释放竞态；`pixel_inspector.go` 改为调用 `disposeBitmapIfSupported` 恢复未打补丁构建兼容性，并对 `sampleValid`/`srcImg` 读写补齐互斥锁保护；统一 `raw_accel_windows.go` 使用 `wincom.DLL()`，修复 `PixelRulerHint` 及无用 i18n 键位，为 `scripts/patch_mygo.go` 的 `replace` 路径加上引号，修复裁剪面板「智能去白边」按钮重叠分隔线问题，切换设置分类时重置滚动位置，精简双图对比检查器「格式」行色彩空间名称，并将 macOS `OpenDefaultAppsSettings` 改为刷新 Launch Services 并在访达中定位 `.app` 包。
 
 ## 性能与维护

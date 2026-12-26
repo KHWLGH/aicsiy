@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"aicsiy/internal/app"
@@ -122,5 +124,35 @@ func TestReadImagePixelFastRadianceBoundsGuard(t *testing.T) {
 	px, isHDR, nits := readImagePixelFast(valid, 1, 1)
 	if !isHDR || nits <= 0 || px.A != 255 || px.R == 0 {
 		t.Fatalf("valid radiance pixel unexpected: px=%+v isHDR=%v nits=%v", px, isHDR, nits)
+	}
+}
+
+func TestClearPixelInspectorSourceBumpsGenAndCancels(t *testing.T) {
+	st := app.NewState(&fakeHost{})
+	uiApp := NewAppUI(st)
+
+	var cancelled atomic.Bool
+	_, cancel := context.WithCancel(context.Background())
+	uiApp.pixelInsp.mu.Lock()
+	uiApp.pixelInsp.active = true
+	uiApp.pixelInsp.srcLoading = true
+	uiApp.pixelInsp.srcLoadGen = 7
+	uiApp.pixelInsp.srcLoadPath = "/tmp/a.png"
+	uiApp.pixelInsp.srcLoadCancel = func() {
+		cancelled.Store(true)
+		cancel()
+	}
+	uiApp.pixelInsp.mu.Unlock()
+
+	uiApp.clearPixelInspectorSource()
+
+	if !cancelled.Load() {
+		t.Fatal("expected clearPixelInspectorSource to cancel in-flight load context")
+	}
+	uiApp.pixelInsp.mu.Lock()
+	defer uiApp.pixelInsp.mu.Unlock()
+	if uiApp.pixelInsp.srcLoadGen != 8 || uiApp.pixelInsp.srcLoadCancel != nil || uiApp.pixelInsp.srcLoading {
+		t.Fatalf("unexpected state after clear: gen=%d cancelNil=%v loading=%v",
+			uiApp.pixelInsp.srcLoadGen, uiApp.pixelInsp.srcLoadCancel == nil, uiApp.pixelInsp.srcLoading)
 	}
 }

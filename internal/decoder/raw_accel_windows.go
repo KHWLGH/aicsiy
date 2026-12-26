@@ -24,6 +24,9 @@ func findFastRAWDLL() string {
 		if strings.EqualFold(env, "off") {
 			return ""
 		}
+		if !filepath.IsAbs(env) {
+			return ""
+		}
 		if fi, err := os.Stat(env); err == nil && !fi.IsDir() {
 			return env
 		}

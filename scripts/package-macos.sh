@@ -42,6 +42,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$ARCH" && -n "$BINARY" && -n "$VERSION" && -n "$OUT_DIR" && -n "$ICON" && -n "$PLIST_TEMPLATE" ]] || usage
+if [[ ! "$ARCH" =~ ^(amd64|arm64)$ ]]; then
+  echo "Invalid arch (expected amd64 or arm64): $ARCH" >&2
+  exit 1
+fi
 if [[ ! "$VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
   echo "Invalid version string: $VERSION" >&2
   exit 1

@@ -124,13 +124,16 @@ jobs:
               @"
           [Desktop Entry]
           Type=Application
+          Version=1.0
           Name=aicsiy
-          Comment=Pure-Go Native GPU Darkroom Image Viewer & Quick-Edit Studio
-          Exec=aicsiy %F
+          GenericName=Image Viewer
+          Comment=All I Can See Is You — Native GPU Image Viewer & Quick-Edit Studio
+          Exec=aicsiy %U
           Icon=aicsiy
           Terminal=false
           Categories=Graphics;Viewer;Photography;
-          MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;image/avif;image/heic;image/jxl;image/x-exr;image/vnd.adobe.photoshop;
+          StartupWMClass=aicsiy
+          MimeType=image/png;image/jpeg;image/webp;image/bmp;image/tiff;image/gif;image/apng;image/svg+xml;image/avif;image/heic;image/heif;image/jxl;image/vnd.adobe.photoshop;image/x-exr;image/x-tga;image/vnd.microsoft.icon;image/x-dcraw;image/x-canon-cr2;image/x-canon-cr3;image/x-nikon-nef;image/x-sony-arw;image/x-adobe-dng;image/x-fuji-raf;image/x-olympus-orf;image/x-panasonic-rw2;image/x-pentax-pef;application/vnd.comicbook+zip;application/vnd.comicbook-rar;application/x-cb7;
           "@ | Set-Content -Path "$stage/aicsiy.desktop" -Encoding UTF8
               Copy-Item "$stage/aicsiy.desktop" "$stage/usr/share/applications/aicsiy.desktop"
               Copy-Item LICENSE, build/THIRD-PARTY-NOTICES.txt "$stage/"
