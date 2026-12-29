@@ -501,6 +501,28 @@ func TestExportStraightenCropAnnotateAndSaveAtomic(t *testing.T) {
 	}
 }
 
+func TestSaveCopyThroughDirectoryAlias(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(source, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	saved, err := SaveCopyAtomic(source, filepath.Join(alias, "photo.png"), []byte("copy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(source); err != nil || string(data) != "original" {
+		t.Fatalf("source changed through directory alias: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(saved); err != nil || string(data) != "copy" {
+		t.Fatalf("copy missing: %q, %v", data, err)
+	}
+}
+
 func TestEncodeBytesRejectsUnsupportedAndCompositeNonZeroMinBounds(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 12, 12))
 	for _, badExt := range []string{".dng", ".psd", ".foo"} {

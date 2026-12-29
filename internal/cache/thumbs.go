@@ -129,10 +129,11 @@ type ThumbStore struct {
 	entries        map[string]*thumbEntry
 	byRaw          map[string]*thumbEntry // exact path fast-path for zero-alloc hits
 	lru            list.List
-	touchClock     atomic.Uint64 // monotonic tick for lock-free RLock lazy LRU hits
-	pending        []*thumbEntry // Local decodes, newest visible rows first
-	checks         []thumbCheck  // Cloud checks run independently of local decode slots
-	disposed       []*ui.Bitmap  // GPU bitmaps retired by background workers awaiting UI-thread Dispose
+	touchClock     atomic.Uint64   // monotonic tick for lock-free RLock lazy LRU hits
+	pending        []*thumbEntry   // Local decodes, newest visible rows first
+	visible        map[string]bool // Current viewport, excluding speculative rows
+	checks         []thumbCheck    // Cloud checks run independently of local decode slots
+	disposed       []*ui.Bitmap    // GPU bitmaps retired by background workers awaiting UI-thread Dispose
 	activeChecks   int
 	activeWorkers  int
 	activeCostly   int
@@ -333,7 +334,14 @@ func (ts *ThumbStore) TargetSide() int {
 // CancelOutside cancels in-flight uncached thumbnail loads whose normalized path key is not in keep,
 // letting rapid Gallery scrolling redirect worker bandwidth immediately to visible rows.
 func (ts *ThumbStore) CancelOutside(keep map[string]bool) {
+	ts.SetViewport(keep, nil)
+}
+
+// SetViewport takes ownership of visible. Queued work in the viewport takes
+// priority over overscan, including after reversing the scroll direction.
+func (ts *ThumbStore) SetViewport(keep, visible map[string]bool) {
 	ts.mu.Lock()
+	ts.visible = visible
 	for _, ent := range ts.entries {
 		if keep[ent.key] {
 			// Protect the overlap when scrolling up inserts new rows before
@@ -791,6 +799,14 @@ func (ts *ThumbStore) checkWorkerLoop() {
 	ts.mu.Lock()
 	for len(ts.checks) > 0 {
 		i := len(ts.checks) - 1
+		if len(ts.visible) > 0 {
+			for j := i; j >= 0; j-- {
+				if ts.visible[ts.checks[j].entry.key] {
+					i = j
+					break
+				}
+			}
+		}
 		check := ts.checks[i]
 		ts.checks = slices.Delete(ts.checks, i, i+1)
 		entry := check.entry
@@ -835,15 +851,26 @@ func (ts *ThumbStore) startLocalWorkersLocked() {
 
 // Skip blocked jobs in place so a JPEG can still use a free worker.
 func (ts *ThumbStore) nextLocalLocked() *thumbEntry {
+	pick := -1
 	for i := len(ts.pending) - 1; i >= 0; i-- {
 		entry := ts.pending[i]
 		if (entry.extreme && ts.activeExtreme > 0) || (ts.lowResource && entry.costly && ts.activeCostly > 0) {
 			continue
 		}
-		ts.pending = slices.Delete(ts.pending, i, i+1)
-		return entry
+		if len(ts.visible) == 0 || ts.visible[entry.key] {
+			pick = i
+			break
+		}
+		if pick < 0 {
+			pick = i
+		}
 	}
-	return nil
+	if pick < 0 {
+		return nil
+	}
+	entry := ts.pending[pick]
+	ts.pending = slices.Delete(ts.pending, pick, pick+1)
+	return entry
 }
 
 func (ts *ThumbStore) localDecodeWorkerLoop() {
@@ -1237,6 +1264,7 @@ func (ts *ThumbStore) Clear() {
 
 	var disposed []*ui.Bitmap
 	ts.mu.Lock()
+	ts.visible = nil
 	if len(ts.disposed) > 0 {
 		disposed = append(disposed, ts.disposed...)
 		ts.disposed = nil

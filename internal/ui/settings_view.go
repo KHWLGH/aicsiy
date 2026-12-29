@@ -1269,32 +1269,16 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 	tr := a.tr()
 	incContrast := a.effectiveIncreaseContrast()
 
-	// Card 1: Export Preferences (Spacious 2-row format chip selector + Lossy Quality)
+	// Export preferences
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecExportPref)
 		settingsGroup(c, "set-grp-export", incContrast, func() {
-			type exportFmtOpt struct {
-				ext   string
-				label string
-			}
-			rows := [][]exportFmtOpt{
-				{
-					{"auto", tr.ExportFmtAuto},
-					{".png", "PNG"},
-					{".jpg", "JPEG"},
-					{".webp", "WebP"},
-				},
-				{
-					{".avif", "AVIF"},
-					{".jxl", "JXL"},
-					{".heic", "HEIC"},
-				},
-			}
-
 			settingsControlRow(c, "set-expfmt", tr.SetExportFmtTitle, true, func() {
 				myui.Column(c.Key("set-expfmt-grid")).FillWidth().Gap(6).Children(func() {
 					const colsPerRow = 4
-					for ri, rowOpts := range rows {
+					options := exportFormatOptions(tr.ExportFmtAuto, "JPEG")
+					for ri := 0; ri*colsPerRow < len(options); ri++ {
+						rowOpts := options[ri*colsPerRow : min((ri+1)*colsPerRow, len(options))]
 						myui.Row(c.Key(fmt.Sprintf("set-expfmt-row-%d", ri))).FillWidth().Gap(6).Children(func() {
 							for _, opt := range rowOpts {
 								opt := opt
@@ -1359,6 +1343,10 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecMetadata)
 		settingsGroup(c, "set-grp-export-meta", incContrast, func() {
+			settingsToggleRowSub(c, "set-auto-drafts", tr.DraftEnable, tr.DraftHelp, st.Settings.AutoDrafts, func() {
+				st.Settings.AutoDrafts = !st.Settings.AutoDrafts
+				st.PersistSettings()
+			})
 			settingsToggleRow(c, "set-preserve-meta", tr.SetPreserveMetaTitle, st.Settings.PreserveMetadata, func() {
 				st.Settings.PreserveMetadata = !st.Settings.PreserveMetadata
 				st.Settings.PreserveMetaCustomized = true

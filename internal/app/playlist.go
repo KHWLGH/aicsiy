@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"hash/fnv"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -289,6 +290,11 @@ type Playlist struct {
 	dimsGen         atomic.Uint64
 	DimsLookup      func(path string) (w, h int, ok bool)
 	DimsGen         func() uint64
+	animationLookup func(string) (bool, bool)
+	invalidateInfo  func(string)
+	filterPending   []string
+	filterRevision  uint64
+	filterInvalid   string
 	filterGen       uint64
 	filterDimsGen   uint64
 	filterExtDimsGen uint64
@@ -543,6 +549,9 @@ func (p *Playlist) ScanDateTaken(ctx context.Context) int {
 	for _, path := range pending {
 		if ctx != nil && ctx.Err() != nil {
 			break
+		}
+		if skipCloudFile(path) {
+			continue
 		}
 		if ts, ok := ReadDateTakenUnix(ctx, path); ok {
 			updates[path] = ts
@@ -917,6 +926,7 @@ func (p *Playlist) resetDerivedCaches(sameSource bool) {
 	p.pathIndex = nil
 	p.pathIndexGen = 0
 	if !sameSource {
+		p.filterKind = FilterAll
 		p.animatedPaths = nil
 		p.dimsMu.Lock()
 		if len(p.dims) > 0 {
@@ -983,6 +993,8 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 				meta[f] = fileMeta{modUnix: info.ModTime().UnixNano(), size: info.Size()}
 			}
 		}
+		refreshed := Playlist{files: kept, meta: meta, shuffleSeed: cfg.ShuffleSeed}
+		refreshed.SetSort(cfg.SortMode, cfg.SortDesc)
 		return PlaylistSnapshot{Files: kept, Meta: meta}, true
 	}
 	if cfg.Dir == "" {
@@ -1058,7 +1070,27 @@ func (p *Playlist) ApplySnapshot(snap PlaylistSnapshot) (changed bool, activeRem
 				}
 			}
 		}
+		for path, old := range p.meta {
+			current, ok := snap.Meta[path]
+			if !ok || old.modUnix != current.modUnix || old.size != current.size {
+				changed = true
+				key := platform.PathKey(path)
+				delete(p.animatedPaths, key)
+				p.dimsMu.Lock()
+				delete(p.dims, key)
+				p.dimsMu.Unlock()
+				p.dimsGen.Add(1)
+				if p.invalidateInfo != nil {
+					p.invalidateInfo(path)
+				}
+			}
+		}
 		p.meta = snap.Meta
+		// DateTaken was not available to the directory scanner until the merge above.
+		if p.sortMode == SortByDateTaken {
+			refreshed := Playlist{files: freshFiles, meta: p.meta}
+			refreshed.SetSort(p.sortMode, p.sortDesc)
+		}
 	}
 
 	foundIdx := -1
@@ -1078,7 +1110,8 @@ func (p *Playlist) ApplySnapshot(snap PlaylistSnapshot) (changed bool, activeRem
 			}
 		}
 		if same {
-			return false, false
+			// Refill any invalidated prefetch slots even when paths did not move.
+			return changed, false
 		}
 	}
 
@@ -1112,43 +1145,49 @@ func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
 	return p.ApplySnapshot(fresh)
 }
 
-// RenamePath updates an entry in-place after renaming a file on disk and re-sorts cleanly.
+// RenamePath updates an entry in-place after renaming a file on disk.
 func (p *Playlist) RenamePath(oldPath, newPath string) bool {
+	return p.RenamePaths(map[string]string{platform.PathKey(oldPath): newPath})
+}
+
+// RenamePaths applies a simultaneous mapping by normalized source path. Read
+// every old key before populating destinations so swaps and chains are safe.
+func (p *Playlist) RenamePaths(mapping map[string]string) bool {
+	movedMeta := make(map[string]fileMeta)
+	movedDims := make(map[string][2]int)
+	movedAnim := make(map[string]bool)
 	found := false
-	for i, f := range p.files {
-		if platform.EqualPath(f, oldPath) {
-			p.files[i] = newPath
-			if p.meta != nil {
-				if fm, ok := p.meta[f]; ok {
-					delete(p.meta, f)
-					p.meta[newPath] = fm
-				}
-			}
-			p.dimsMu.Lock()
-			if p.dims != nil {
-				oldKey := platform.PathKey(f)
-				if d, ok := p.dims[oldKey]; ok {
-					delete(p.dims, oldKey)
-					p.dims[platform.PathKey(newPath)] = d
-					p.dimsGen.Add(1)
-				}
-			}
-			p.dimsMu.Unlock()
-			if p.animatedPaths != nil {
-				oldKey := platform.PathKey(f)
-				if anim, ok := p.animatedPaths[oldKey]; ok {
-					delete(p.animatedPaths, oldKey)
-					p.animatedPaths[platform.PathKey(newPath)] = anim
-				}
-			}
-			p.filterCache = nil
-			found = true
-			break
+	p.dimsMu.Lock()
+	for i, src := range p.files {
+		key := platform.PathKey(src)
+		dst, ok := mapping[key]
+		if !ok {
+			continue
+		}
+		found = true
+		p.files[i] = dst
+		newKey := platform.PathKey(dst)
+		if value, ok := p.meta[src]; ok {
+			movedMeta[dst] = value
+			delete(p.meta, src)
+		}
+		if value, ok := p.dims[key]; ok {
+			movedDims[newKey] = value
+			delete(p.dims, key)
+		}
+		if value, ok := p.animatedPaths[key]; ok {
+			movedAnim[newKey] = value
+			delete(p.animatedPaths, key)
 		}
 	}
+	maps.Copy(p.dims, movedDims)
+	p.dimsMu.Unlock()
 	if !found {
 		return false
 	}
+	maps.Copy(p.meta, movedMeta)
+	maps.Copy(p.animatedPaths, movedAnim)
+	p.filterCache = nil
 	p.gen++
 	p.SetSort(p.sortMode, p.sortDesc)
 	return true
@@ -1463,6 +1502,9 @@ func (p *Playlist) At(i int) string {
 // Gen returns the playlist mutation generation counter for cache invalidation.
 func (p *Playlist) Gen() uint64 { return p.gen }
 
+// FilterGeneration also tracks rows added by background metadata probes.
+func (p *Playlist) FilterGeneration() uint64 { return p.filterRevision }
+
 // IndexOf returns the 0-based index of target in the playlist (using platform path comparison), or -1 if absent.
 func (p *Playlist) IndexOf(target string) int {
 	if target == "" || len(p.files) == 0 {
@@ -1699,9 +1741,6 @@ func (p *Playlist) SetAnimated(path string, animated bool) {
 	}
 	key := platform.PathKey(path)
 	if p.animatedPaths == nil {
-		if !animated {
-			return
-		}
 		p.animatedPaths = make(map[string]bool)
 	}
 	if prev, ok := p.animatedPaths[key]; ok && prev == animated {
@@ -1717,9 +1756,17 @@ func (p *Playlist) matchesKind(path string, kind FilterKind) bool {
 	}
 	isRaw := IsRAWExt(path)
 	isAnim := IsAnimatedExt(path)
-	if len(p.animatedPaths) > 0 {
-		if known, ok := p.animatedPaths[platform.PathKey(path)]; ok {
+	if kind == FilterAnimated || kind == FilterStatic {
+		key := platform.PathKey(path)
+		if known, ok := p.animatedPaths[key]; ok {
 			isAnim = known
+		} else if p.animationLookup != nil && mayAnimate(path) {
+			value, ok := p.animationLookup(path)
+			if !ok {
+				p.filterPending = append(p.filterPending, path)
+				return false
+			}
+			isAnim = value
 		}
 	}
 	switch kind {
@@ -1846,6 +1893,7 @@ type parsedFilterQuery struct {
 	excludeExts map[string]struct{}
 	kind        FilterKind
 	hasKind     bool
+	invalid     string
 	dimPreds    []dimPred
 	terms       [][]rune
 }
@@ -1931,6 +1979,8 @@ func parseFilterQuery(q string) parsedFilterQuery {
 	var pq parsedFilterQuery
 	for _, tok := range strings.Fields(q) {
 		switch {
+		case tok == "ext:" || tok == "-ext:":
+			pq.invalid = tok
 		case strings.HasPrefix(tok, "ext:") && len(tok) > 4:
 			if pq.includeExts == nil {
 				pq.includeExts = make(map[string]struct{})
@@ -1962,6 +2012,8 @@ func parseFilterQuery(q string) parsedFilterQuery {
 				pq.kind, pq.hasKind = FilterStatic, true
 			case "all":
 				pq.kind, pq.hasKind = FilterAll, true
+			default:
+				pq.invalid = tok
 			}
 		default:
 			if dp, ok := parseResPresetToken(tok); ok {
@@ -1971,6 +2023,13 @@ func parseFilterQuery(q string) parsedFilterQuery {
 			if dp, ok := parseDimCompareToken(tok); ok {
 				pq.dimPreds = append(pq.dimPreds, dp)
 				continue
+			}
+			if idx := strings.IndexAny(tok, "<>=:"); idx >= 0 {
+				switch tok[:idx] {
+				case "", "w", "width", "h", "height", "mp":
+					pq.invalid = tok
+					continue
+				}
 			}
 			pq.terms = append(pq.terms, []rune(tok))
 		}
@@ -2007,6 +2066,8 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 		p.filterQuery == q {
 		return p.filterCache
 	}
+	p.filterPending = nil
+	p.filterInvalid = ""
 	capacity := min(len(p.files), 64)
 	if q == "" && kind == FilterAll {
 		capacity = len(p.files)
@@ -2030,24 +2091,22 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 		} else {
 			pattern := []rune(q)
 			for i, path := range p.files {
-				if kind != FilterAll && !p.matchesKind(path, kind) {
-					continue
-				}
 				name := fastDisplayName(path)
-				if fuzzyMatch(name, pattern) {
+				if fuzzyMatch(name, pattern) && p.matchesKind(path, kind) {
 					out = append(out, FilterMatch{Index: i, Path: path, Name: name})
 				}
 			}
 		}
 	} else {
 		pq := parseFilterQuery(q)
+		p.filterInvalid = pq.invalid
 		effKind := kind
 		if pq.hasKind {
 			effKind = pq.kind
 		}
 		for i, path := range p.files {
-			if effKind != FilterAll && !p.matchesKind(path, effKind) {
-				continue
+			if pq.invalid != "" {
+				break
 			}
 			if len(pq.includeExts) > 0 || len(pq.excludeExts) > 0 {
 				ext := strings.ToLower(archive.InnerExt(path))
@@ -2062,9 +2121,21 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 					}
 				}
 			}
+			name := fastDisplayName(path)
+			matched := true
+			for _, term := range pq.terms {
+				if !fuzzyMatch(name, term) {
+					matched = false
+					break
+				}
+			}
+			if !matched || !p.matchesKind(path, effKind) {
+				continue
+			}
 			if len(pq.dimPreds) > 0 {
 				w, h, ok := p.lookupDimensions(path)
 				if !ok {
+					p.filterPending = append(p.filterPending, path)
 					continue
 				}
 				dimsOK := true
@@ -2078,19 +2149,10 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 					continue
 				}
 			}
-			name := fastDisplayName(path)
-			matched := true
-			for _, term := range pq.terms {
-				if !fuzzyMatch(name, term) {
-					matched = false
-					break
-				}
-			}
-			if matched {
-				out = append(out, FilterMatch{Index: i, Path: path, Name: name})
-			}
+			out = append(out, FilterMatch{Index: i, Path: path, Name: name})
 		}
 	}
+	p.filterRevision++
 	p.filterGen = p.gen
 	p.filterDimsGen = curDimsGen
 	p.filterExtDimsGen = curExtDimsGen

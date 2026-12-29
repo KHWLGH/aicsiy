@@ -12,11 +12,22 @@ import (
 // MaxRecentItems caps the number of persisted recently opened files/folders in recent.json.
 const MaxRecentItems = 10
 
+// ReadingProgress uses inner names so a new sort order cannot change the saved page.
+type ReadingProgress struct {
+	Size      int64    `json:"size,omitempty"`
+	Modified  int64    `json:"modified,omitempty"`
+	Entry     string   `json:"entry"`
+	Page      int      `json:"page"`
+	Total     int      `json:"total"`
+	Bookmarks []string `json:"bookmarks,omitempty"`
+}
+
 // RecentItem records one recently opened file, archive, or directory.
 type RecentItem struct {
-	Path     string `json:"path"`
-	IsDir    bool   `json:"is_dir,omitempty"`
-	OpenedAt int64  `json:"opened_at"`
+	Reading  *ReadingProgress `json:"reading,omitempty"`
+	Path     string           `json:"path"`
+	IsDir    bool             `json:"is_dir,omitempty"`
+	OpenedAt int64            `json:"opened_at"`
 }
 
 var recentMu sync.Mutex
@@ -28,6 +39,21 @@ func DefaultRecentPath() string {
 		return ""
 	}
 	return filepath.Join(dir, "recent.json")
+}
+
+// RecentReadingAt loads only the requested archive, without probing unrelated drives.
+func RecentReadingAt(storePath, path string) *ReadingProgress {
+	if storePath == "" {
+		return nil
+	}
+	recentMu.Lock()
+	defer recentMu.Unlock()
+	for _, item := range readRecentLocked(storePath) {
+		if EqualPath(item.Path, path) {
+			return item.Reading
+		}
+	}
+	return nil
 }
 
 // LoadRecent loads up to MaxRecentItems existing recent items from DefaultRecentPath().

@@ -2335,6 +2335,7 @@ func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
 
 func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *testing.T) {
 	dir := t.TempDir()
+	t.Cleanup(app.FlushPendingSettings)
 	imgPath := filepath.Join(dir, "sample.png")
 	writeTestPNG(t, imgPath, 1200, 800, color.RGBA{R: 60, G: 120, B: 190, A: 255})
 
@@ -2343,6 +2344,9 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	st.Lang = i18n.LangZH
 	st.SettingsPath = filepath.Join(dir, "settings.json")
 	uiApp := NewAppUI(st)
+	defer uiApp.ReleaseResources()
+	defer st.CloseImage()
+	defer uiApp.WaitForPendingSaves(3 * time.Second)
 
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()

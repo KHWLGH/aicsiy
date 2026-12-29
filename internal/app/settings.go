@@ -140,6 +140,7 @@ type Settings struct {
 	SortDesc               bool              `json:"sort_desc"`                // Reverse sort order (e.g. newest first)
 	ColorManagement        bool              `json:"color_management"`         // Apply embedded ICC + monitor ICC color management
 	ColorMgmtCustomized    bool              `json:"color_mgmt_customized"`    // Distinguishes explicit false from legacy missing key
+	AutoDrafts             bool              `json:"auto_drafts"`
 	PreserveMetadata       bool              `json:"preserve_metadata"`        // Keep EXIF/XMP/ICC metadata when saving edited copies
 	PreserveMetaCustomized bool              `json:"preserve_meta_customized"` // Distinguishes explicit false from legacy missing key
 	ConfirmDelete           bool              `json:"confirm_delete"`            // Ask before sending an image to the Recycle Bin (default true)
@@ -216,6 +217,7 @@ func DefaultSettings() Settings {
 		SortDesc:               false,
 		ColorManagement:        true,
 		ColorMgmtCustomized:    true,
+		AutoDrafts:             true,
 		PreserveMetadata:       true,
 		PreserveMetaCustomized: true,
 		ConfirmDelete:           true,

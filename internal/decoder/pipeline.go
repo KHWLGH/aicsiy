@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -1064,6 +1065,9 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 		format = Sniff(data, path)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, nil, 0, err
+	}
 	if format == FormatPSD {
 		if jpg, ok := extractPSDThumbnailJPEG(data); ok && checkImageConfigBounds(jpg) == nil {
 			if fast := decodeThumbFastNative(jpg, FormatJPEG, maxSide, 0); fast != nil {
@@ -1273,6 +1277,28 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 // DecodeSourcePage decodes a specific 0-based page from a static or multi-page image container
 // (e.g. multi-page TIFF or multi-size ICO) into a full-resolution Go image.Image for export.
 func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, Format, error) {
+	return decodeSourcePage(ctx, path, page, false)
+}
+
+// ErrSequence marks an input that would lose frames or pages during still export.
+var ErrSequence = errors.New("animation or multi-page image")
+
+// DecodeBatchSource returns the original archive entry alongside the decoded
+// pixels so that metadata and pixels come from a single decompression.
+func DecodeBatchSource(ctx context.Context, path string, firstOnly bool) (image.Image, []byte, error) {
+	if !archive.IsVirtualPath(path) {
+		img, _, err := decodeSourcePage(ctx, path, 0, !firstOnly)
+		return img, nil, err
+	}
+	data, err := archive.ReadEntry(ctx, path, maxDecodeFileBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	img, _, err := decodeSourceData(ctx, path, 0, data, !firstOnly)
+	return img, data, err
+}
+
+func decodeSourcePage(ctx context.Context, path string, page int, singleOnly bool) (image.Image, Format, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, FormatUnknown, err
 	}
@@ -1322,7 +1348,46 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 			return nil, FormatUnknown, err
 		}
 	}
+	return decodeSourceData(ctx, path, page, data, singleOnly)
+}
+
+func decodeSourceData(ctx context.Context, path string, page int, data []byte, singleOnly bool) (image.Image, Format, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, FormatUnknown, err
+	}
 	format := Sniff(data, path)
+	if singleOnly {
+		switch format {
+		case FormatGIFAnimated, FormatAPNG, FormatWebPAnimated:
+			return nil, format, ErrSequence
+		case FormatTIFF:
+			offsets, _ := listTIFFIFDOffsets(data)
+			big, _ := listBigTIFFIFDOffsets(data)
+			if len(offsets) > 1 || len(big) > 1 {
+				return nil, format, ErrSequence
+			}
+		case FormatICO:
+			if len(parseICOEntries(data)) > 1 {
+				return nil, format, ErrSequence
+			}
+		case FormatAVIF, FormatHEIC:
+			if isAnimatedISOBMFFContainer(data) {
+				return nil, format, ErrSequence
+			}
+		case FormatJXL:
+			if !isJXLStaticDefaultHeader(data) {
+				asset, err := decodeJXL(ctx, path, data)
+				if err != nil {
+					return nil, format, err
+				}
+				animated := asset.AnimDecoder != nil
+				asset.Close()
+				if animated {
+					return nil, format, ErrSequence
+				}
+			}
+		}
+	}
 
 	// BigTIFF single/multi-page translation for DecodeSourcePage (both page 0 and page > 0).
 	if format == FormatTIFF {

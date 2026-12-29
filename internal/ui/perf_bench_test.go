@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"os"
@@ -14,6 +15,41 @@ import (
 
 	myui "github.com/egoist/mygo/ui"
 )
+
+func BenchmarkBatchRenamePreview1000(b *testing.B) {
+	dir := b.TempDir()
+	paths := make([]string, 1000)
+	imageBytes := makePNGBytes(8, 8, color.RGBA{A: 255})
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("in_%04d.png", i))
+		if err := os.WriteFile(paths[i], imageBytes, 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	st := app.NewState(&fakeHost{})
+	view := NewAppUI(st)
+	defer view.ReleaseResources()
+	defer st.CloseImage()
+	if err := st.OpenPath(paths[0]); err != nil {
+		b.Fatal(err)
+	}
+	waitReady(b, st)
+	view.openBatchRename(paths)
+	view.w2b().batch.renamePattern = "export_"
+	tester := myui.NewTester(view.View, 1280, 800)
+	tester.Frame()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(view.previewRename()) != len(paths) {
+		if time.Now().After(deadline) {
+			b.Fatal("preview did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	tester.Frame()
+	for b.Loop() {
+		tester.Frame()
+	}
+}
 
 func BenchmarkWorkspaceFrame(b *testing.B) {
 	dir := b.TempDir()

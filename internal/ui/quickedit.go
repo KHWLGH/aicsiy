@@ -2564,7 +2564,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 						myui.Icon(c, iconImportFile).Size(11, 11).TextColor(impCol)
 					})
 					if impBtn.Clicked() && a.State.Host != nil {
-						a.State.Host.OpenFileDialog(func(paths []string) {
+						a.openDataFile(tr.FilePreset, "json", func(paths []string) {
 							if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
 								_, _ = a.importCustomPresetFromPath(c, paths[0])
 							}
@@ -3018,7 +3018,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 							myui.Text(c, tr.LUTLoadBtn).FontSize(10).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
 						})
 						if loadBtn.Clicked() && a.State.Host != nil {
-							a.State.Host.OpenFileDialog(func(paths []string) {
+							a.openDataFile(tr.FileLUT, "cube", func(paths []string) {
 								if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
 									_ = a.loadCubeLUTFromPath(c, paths[0])
 								}
@@ -4528,4 +4528,14 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 
 func dist2D(x0, y0, x1, y1 float32) float32 {
 	return float32(math.Hypot(float64(x0-x1), float64(y0-y1)))
+}
+
+func (a *AppUI) openDataFile(label, extension string, picked func([]string)) {
+	if host, ok := a.State.Host.(interface {
+		OpenDataFileDialog(string, string, func([]string))
+	}); ok {
+		host.OpenDataFileDialog(label, extension, picked)
+		return
+	}
+	a.State.Host.OpenFileDialog(picked)
 }

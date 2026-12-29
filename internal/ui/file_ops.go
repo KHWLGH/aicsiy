@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"io"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
+	"aicsiy/internal/imgmeta"
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 
@@ -818,6 +820,12 @@ func (a *AppUI) requestStripMetadata(target string) {
 		a.pushToast(tr.SaveNotReady)
 		return
 	}
+	version, err := editor.ReadSourceVersion(target)
+	if err != nil {
+		a.pushToastError(err.Error())
+		return
+	}
+	a.confirmStripVersion = version
 	a.confirmStripMetaPath = target
 	a.confirmStripMetaSaving = false
 	a.confirmStripMetaOpen = true
@@ -878,7 +886,7 @@ func (a *AppUI) suggestStripCopyPath(target string) string {
 
 // stripPrivacyMetadataBytes performs zero-reencode container-level stripping of privacy metadata
 // (EXIF, GPS, XMP, IPTC, comments) for JPEG, PNG/APNG, and WebP while keeping ICC color profiles
-// and exact pixel data intact. For JPEG files with non-1 EXIF orientation, it preserves ONLY a
+// and exact pixel data intact. For non-1 EXIF orientation, it preserves only a
 // minimal 26-byte Orientation-only IFD0 so visual display orientation stays identical with zero re-encoding.
 func stripPrivacyMetadataBytes(raw []byte, ext string) ([]byte, bool) {
 	switch strings.ToLower(strings.TrimSpace(ext)) {
@@ -928,6 +936,21 @@ func readOrientationFromTIFF(tiff []byte) uint16 {
 	return 1
 }
 
+func orientationTIFF(orientation uint16) []byte {
+	if orientation < 2 || orientation > 8 {
+		return nil
+	}
+	tiff := make([]byte, 26)
+	copy(tiff[0:4], []byte{'I', 'I', 0x2A, 0x00})
+	binary.LittleEndian.PutUint32(tiff[4:8], 8)
+	binary.LittleEndian.PutUint16(tiff[8:10], 1)
+	binary.LittleEndian.PutUint16(tiff[10:12], 0x0112)
+	binary.LittleEndian.PutUint16(tiff[12:14], 3)
+	binary.LittleEndian.PutUint32(tiff[14:18], 1)
+	binary.LittleEndian.PutUint16(tiff[18:20], orientation)
+	return tiff
+}
+
 func stripJPEGPrivacyLossless(raw []byte) ([]byte, bool) {
 	if len(raw) < 4 || raw[0] != 0xFF || raw[1] != 0xD8 {
 		return nil, false
@@ -943,14 +966,7 @@ func stripJPEGPrivacyLossless(raw []byte) ([]byte, bool) {
 			return
 		}
 		orientWritten = true
-		tiff := make([]byte, 26)
-		copy(tiff[0:4], []byte{'I', 'I', 0x2A, 0x00})
-		binary.LittleEndian.PutUint32(tiff[4:8], 8)
-		binary.LittleEndian.PutUint16(tiff[8:10], 1)
-		binary.LittleEndian.PutUint16(tiff[10:12], 0x0112)
-		binary.LittleEndian.PutUint16(tiff[12:14], 3)
-		binary.LittleEndian.PutUint32(tiff[14:18], 1)
-		binary.LittleEndian.PutUint16(tiff[18:20], savedOrient)
+		tiff := orientationTIFF(savedOrient)
 		segLen := uint16(2 + 6 + len(tiff))
 		out.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
 		out.WriteString("Exif\x00\x00")
@@ -1032,6 +1048,7 @@ func stripPNGPrivacyLossless(raw []byte) ([]byte, bool) {
 	var out bytes.Buffer
 	out.Grow(len(raw))
 	out.Write(sig)
+	orientation := orientationTIFF(uint16(imgmeta.ReadOrientation(raw)))
 
 	pos := 8
 	for pos+12 <= len(raw) {
@@ -1042,7 +1059,15 @@ func stripPNGPrivacyLossless(raw []byte) ([]byte, bool) {
 			return nil, false
 		}
 		switch chunkType {
-		case "eXIf", "tEXt", "zTXt", "iTXt", "tIME":
+		case "eXIf":
+			if orientation != nil {
+				chunk := append([]byte("eXIf"), orientation...)
+				_ = binary.Write(&out, binary.BigEndian, uint32(len(orientation)))
+				out.Write(chunk)
+				_ = binary.Write(&out, binary.BigEndian, crc32.ChecksumIEEE(chunk))
+				orientation = nil
+			}
+		case "tEXt", "zTXt", "iTXt", "tIME":
 			// Drop privacy/text metadata chunks while keeping IHDR, iCCP, cICP, sRGB, IDAT, APNG, IEND bit-exact.
 		default:
 			out.Write(raw[pos:next])
@@ -1061,6 +1086,7 @@ func stripWebPPrivacyLossless(raw []byte) ([]byte, bool) {
 	}
 	var body bytes.Buffer
 	body.Grow(len(raw))
+	orientation := orientationTIFF(uint16(imgmeta.ReadOrientation(raw)))
 
 	pos := 12
 	for pos+8 <= len(raw) {
@@ -1083,6 +1109,9 @@ func stripWebPPrivacyLossless(raw []byte) ([]byte, bool) {
 			if len(chunk) >= 9 {
 				// Clear EXIF (bit 3) and XMP (bit 2); preserve ICCP (bit 5), Alpha (bit 4), Anim (bit 1).
 				chunk[8] &^= (1 << 3) | (1 << 2)
+				if orientation != nil {
+					chunk[8] |= 1 << 3
+				}
 			}
 			body.Write(chunk)
 		default:
@@ -1091,6 +1120,11 @@ func stripWebPPrivacyLossless(raw []byte) ([]byte, bool) {
 		pos = next
 	}
 
+	if orientation != nil {
+		body.WriteString("EXIF")
+		_ = binary.Write(&body, binary.LittleEndian, uint32(len(orientation)))
+		body.Write(orientation)
+	}
 	var out bytes.Buffer
 	out.Grow(12 + body.Len())
 	out.WriteString("RIFF")
@@ -1122,8 +1156,18 @@ func (a *AppUI) executeStripMetadata(c *myui.Context, target string, overwrite b
 	watcher := st.Watcher
 	quality := st.Settings.JPEGQuality
 
+	version := a.confirmStripVersion
+	checkSource := func() error {
+		if !version.Matches(target) {
+			return fmt.Errorf("%s", tr.SaveSourceChanged)
+		}
+		return nil
+	}
 	_, activeAst, _ := a.targetAssetStatus(target)
 	runStrip := func(dstPath string) ([]byte, error) {
+		if err := checkSource(); err != nil {
+			return nil, err
+		}
 		raw, err := os.ReadFile(target)
 		if err != nil {
 			return nil, err
@@ -1140,6 +1184,24 @@ func (a *AppUI) executeStripMetadata(c *myui.Context, target string, overwrite b
 		}
 		if overwrite && (srcExt == ".apng" || (activeAst != nil && activeAst.AnimDecoder != nil)) {
 			return nil, fmt.Errorf("%s", tr.SaveNoOverwriteAnim)
+		}
+		// Re-check the actual container before a fallback that would flatten it.
+		if overwrite {
+			fresh, err := decoder.Decode(context.Background(), target)
+			if err != nil {
+				return nil, err
+			}
+			defer fresh.Close()
+			switch {
+			case fresh.AnimDecoder != nil:
+				return nil, fmt.Errorf("%s", tr.SaveNoOverwriteAnim)
+			case fresh.PageCount > 1:
+				return nil, fmt.Errorf("%s", tr.SaveNoOverwriteMultiPage)
+			case fresh.IsHDR() && dstExt != ".png":
+				return nil, fmt.Errorf("%s", tr.SaveNoOverwriteHDR)
+			case !assetFormatMatchesExt(fresh.Format, dstExt):
+				return nil, fmt.Errorf(tr.SaveNoOverwriteFmt, extDisplayLabel(dstExt))
+			}
 		}
 		// Safe fallback through existing metadata-stripping export pipeline (retains ICC, strips EXIF/XMP/IPTC).
 		if !editor.SupportsEncodeExt(dstExt) {
@@ -1214,7 +1276,7 @@ func (a *AppUI) executeStripMetadata(c *myui.Context, target string, overwrite b
 				if watcher != nil {
 					watcher.SuppressPath(target, 2*time.Second)
 				}
-				return target, editor.SaveOverwriteAtomic(target, data)
+				return target, editor.SaveOverwriteChecked(target, data, checkSource)
 			}
 			return editor.SaveCopyAtomic(target, dstPath, data)
 		}

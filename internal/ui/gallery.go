@@ -98,6 +98,10 @@ func (a *AppUI) releaseWave2BState() {
 	if s, ok := wave2bStates.LoadAndDelete(a); ok {
 		st := s.(*wave2bUIState)
 		st.batch.cancelRunning()
+		st.batch.resetPreview()
+		if st.play.cancelExport != nil {
+			st.play.cancelExport()
+		}
 	}
 }
 
@@ -119,12 +123,24 @@ func (a *AppUI) toggleGallery() {
 		st.PaletteOpen = false
 		a.dismissTransientPopovers()
 		a.wantGalleryEnterTrim.Store(true)
-		idx := max(st.Playlist.Index(), 0)
-		a.gallerySelected = idx
-		a.galleryPage = idx / galleryPageSize
-		a.galleryQuery = ""
-		a.galleryScroll = myui.ScrollState{}
-		a.galleryScrollGen++
+		source := st.Playlist.Dir()
+		if st.Playlist.IsArchive() {
+			source = st.Playlist.ArchivePath()
+		}
+		if !platform.EqualPath(a.gallerySource, source) || st.Playlist.IsExplicitList() && a.galleryList != st.Playlist {
+			a.galleryQuery = ""
+			a.galleryScroll = myui.ScrollState{}
+			a.galleryScrollGen++
+		}
+		a.gallerySource, a.galleryList = source, st.Playlist
+		a.gallerySelected = 0
+		for i, match := range st.Playlist.Filter(a.galleryQuery) {
+			if match.Index == st.Playlist.Index() {
+				a.gallerySelected = i
+				break
+			}
+		}
+		a.galleryPage = a.gallerySelected / galleryPageSize
 		a.galleryScrollNeed = true
 		a.galleryCancelKey.valid = false
 		a.galleryClearSelection()
@@ -376,8 +392,6 @@ func gallerySortLabel(tr *i18n.Strings, mode app.SortMode) string {
 func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.Strings) {
 	st := a.State
 	prevQuery := a.galleryQuery
-	matches := st.Playlist.Filter(a.galleryQuery)
-
 	searchMaxW := float32(210)
 	if winW < 820 {
 		searchMaxW = 130
@@ -395,9 +409,11 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 			FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 			Placeholder(tr.GallerySearchHint).Label(tr.GallerySearchHint)
 		searchFocused = inp.Focused()
-		if inp.Submitted() && len(matches) > 0 {
-			sel := max(min(a.gallerySelected, len(matches)-1), 0)
-			a.openGalleryItem(matches[sel].Index)
+		if inp.Submitted() {
+			if matches := st.Playlist.Filter(a.galleryQuery); len(matches) > 0 {
+				sel := max(min(a.gallerySelected, len(matches)-1), 0)
+				a.openGalleryItem(matches[sel].Index)
+			}
 		}
 		if a.galleryQuery != "" {
 			clr := myui.Box(c.Key("gallery-search-clr")).
@@ -419,9 +435,32 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	if searchFocused {
 		searchBox.Border(1, ColorAccentBorder)
 	}
-	myui.Text(c, strconv.Itoa(len(matches))).
-		FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).
-		NoWrap().Shrink(0)
+	if !st.GalleryOpen {
+		return
+	}
+	pending, invalid := st.GalleryFilterStatus(a.galleryQuery)
+	result := strconv.Itoa(len(st.Playlist.Filter(a.galleryQuery)))
+	color := ColorTextMuted
+	canSuggest := strings.HasPrefix(invalid, "type:") || strings.HasPrefix(invalid, "is:")
+	if invalid != "" {
+		result = fmt.Sprintf(tr.GalleryBadTypeFmt, invalid)
+		color = ColorDangerText
+		if canSuggest {
+			result += " → type:static"
+		}
+	} else if pending > 0 {
+		result += " · " + fmt.Sprintf(tr.GalleryUnknownFmt, pending)
+	}
+	status := myui.Text(c, result).FontSize(11).TextColor(color).MinWidth(0).SingleLine().Tooltip(result)
+	if canSuggest && status.Cursor(myui.CursorPointer).Clicked() {
+		tokens := strings.Fields(a.galleryQuery)
+		for i, token := range tokens {
+			if strings.EqualFold(token, invalid) {
+				tokens[i] = "type:static"
+			}
+		}
+		a.galleryQuery = strings.Join(tokens, " ")
+	}
 	if a.galleryQuery != prevQuery {
 		a.galleryPage = 0
 		a.gallerySelected = 0
@@ -1098,27 +1137,37 @@ func (a *AppUI) galleryThumbRows(c *myui.Context, g galleryGeom, viewH float32, 
 	}
 	ws.thumbScrollY = y
 	moving := now.Before(ws.thumbResumeAt)
+	first, last := start, end
+	for first < last && g.topPad+float32(first)*g.rowStride+g.cardH <= y {
+		first++
+	}
+	for last > first && g.topPad+float32(last-1)*g.rowStride >= y+viewH {
+		last--
+	}
 	if st.Settings.LowResourceMode || moving {
-		for start < end && g.topPad+float32(start)*g.rowStride+g.cardH <= y {
-			start++
-		}
-		for end > start && g.topPad+float32(end-1)*g.rowStride >= y+viewH {
-			end--
-		}
+		start, end = first, last
 	}
 
 	lo, hi := min(start*g.cols, len(page)), min(end*g.cols, len(page))
-	if !samePage || ck.startRow != start || ck.endRow != end {
+	filterGen := st.Playlist.FilterGeneration()
+	if !samePage || ck.startRow != start || ck.endRow != end || ck.firstVisible != first ||
+		ck.endVisible != last || ck.filterGen != filterGen {
 		keep := make(map[string]bool, hi-lo+1)
+		visible := make(map[string]bool, hi-lo)
 		if curPath != "" && hi > lo && !st.Settings.LowResourceMode {
 			keep[platform.PathKey(curPath)] = true
 		}
-		for _, item := range page[lo:hi] {
-			keep[platform.PathKey(item.Path)] = true
+		for i := lo; i < hi; i++ {
+			key := platform.PathKey(page[i].Path)
+			keep[key] = true
+			if i >= first*g.cols && i < last*g.cols {
+				visible[key] = true
+			}
 		}
-		a.thumbStore.CancelOutside(keep)
+		a.thumbStore.SetViewport(keep, visible)
 		ck.valid = true
 		ck.startRow, ck.endRow = start, end
+		ck.firstVisible, ck.endVisible, ck.filterGen = first, last, filterGen
 		ck.page, ck.query = a.galleryPage, a.galleryQuery
 		ck.playlistGen, ck.cols, ck.curPath = st.Playlist.Gen(), g.cols, curPath
 		ws.lastFilterK = st.Playlist.FilterKind()
@@ -1393,16 +1442,20 @@ func (a *AppUI) buildGalleryBatchBar(c *myui.Context, tr *i18n.Strings, winW, bo
 	}
 	readOnly := st.Playlist.IsArchive()
 	showLabels := winW >= 960
+	label := fmt.Sprintf(tr.GallerySelectedFmt, len(paths))
+	if hidden := len(paths) - len(a.visibleBatchPaths(paths)); hidden > 0 {
+		label = fmt.Sprintf(tr.GalleryHiddenFmt, len(paths), hidden)
+	}
 	wrap := myui.Row(c.Key("gallery-batch-wrap")).
 		Absolute().Bottom(bottom).Left(0).Right(0).
 		Justify(myui.Center).PassThrough()
 	wrap.Children(func() {
 		bar := myui.Row(c.Key("gallery-batch-bar")).
 			Height(40).Padding(0, 6, 0, 12).Gap(4).AlignItems(myui.Center).
-			Label(fmt.Sprintf(tr.GallerySelectedFmt, len(paths)))
+			Label(label)
 		a.styleAcrylicDock(bar, RadiusContainer, false, false)
 		bar.Children(func() {
-			myui.Text(c, fmt.Sprintf(tr.GallerySelectedFmt, len(paths))).
+			myui.Text(c, label).
 				FontSize(11.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			pillDivider(c, 4)
 			if len(paths) == 2 {

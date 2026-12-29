@@ -2746,12 +2746,52 @@ func readEditableEXIFFromTIFF(tiff []byte) EditableEXIF {
 	return res
 }
 
+// SourceVersion captures the identity of an open file as well as its last write.
+type SourceVersion struct {
+	info os.FileInfo
+}
+
+func ReadSourceVersion(path string) (SourceVersion, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return SourceVersion{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	return SourceVersion{info: info}, err
+}
+
+func (v SourceVersion) Matches(path string) bool {
+	now, err := ReadSourceVersion(path)
+	return err == nil && v.info != nil && v.info.Size() == now.info.Size() &&
+		v.info.ModTime().Equal(now.info.ModTime()) && os.SameFile(v.info, now.info)
+}
+
 // UpdateEditableEXIF losslessly updates editable EXIF fields (DateTimeOriginal, Description,
 // Artist, Copyright) in a JPEG, PNG, WebP, or TIFF file on disk via SaveOverwriteAtomic
 // without re-encoding image pixels or dropping ICC, XMP, IPTC, GPS, or MakerNotes.
 func UpdateEditableEXIF(path string, edit EditableEXIF) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("exif edit: empty path")
+	}
+	version, err := ReadSourceVersion(path)
+	if err != nil {
+		return err
+	}
+	return version.UpdateEditableEXIF(path, edit)
+}
+
+// UpdateEditableEXIF uses the caller's original version throughout the read,
+// rewrite and replacement, even if the worker started after the file changed.
+func (version SourceVersion) UpdateEditableEXIF(path string, edit EditableEXIF) error {
+	check := func() error {
+		if !version.Matches(path) {
+			return fmt.Errorf("exif edit: source file changed")
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -2761,7 +2801,7 @@ func UpdateEditableEXIF(path string, edit EditableEXIF) error {
 	if err != nil {
 		return err
 	}
-	return SaveOverwriteAtomic(path, updated)
+	return SaveOverwriteChecked(path, updated, check)
 }
 
 // UpdateEditableEXIFCopy losslessly writes editable EXIF field updates to dstPath via

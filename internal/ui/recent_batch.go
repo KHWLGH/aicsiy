@@ -52,6 +52,16 @@ func (a *AppUI) recents() *recentBatch {
 
 func (a *AppUI) recordRecentAsync(target string) {
 	b := a.recents()
+	var progress *platform.ReadingProgress
+	if book, entry, ok := archive.SplitVirtualPath(target); ok && a.State != nil {
+		pl := a.State.Playlist
+		if pl != nil && pl.IsArchive() && !pl.IsArchiveEncrypted() && platform.EqualPath(book, pl.ArchivePath()) {
+			progress = &platform.ReadingProgress{
+				Entry: entry, Page: pl.Index() + 1, Total: pl.Len(),
+				Size: a.bookSize, Modified: a.bookModified, Bookmarks: slices.Clone(a.pageBookmarks),
+			}
+		}
+	}
 	target = archive.ContainerPath(strings.TrimSpace(target))
 	if b.path == "" || target == "" {
 		return
@@ -67,7 +77,7 @@ func (a *AppUI) recordRecentAsync(target string) {
 	}
 	copy(b.pending[1:], b.pending[:i])
 	now := time.Now()
-	b.pending[0] = platform.RecentItem{Path: target, OpenedAt: now.Unix()}
+	b.pending[0] = platform.RecentItem{Path: target, OpenedAt: now.Unix(), Reading: progress}
 	b.revision++
 	if !b.async {
 		b.mu.Unlock()
@@ -153,6 +163,7 @@ func (a *AppUI) recentSnapshot() []platform.RecentItem {
 }
 
 func (a *AppUI) clearRecentHistory(c *myui.Context) {
+	a.pageBookmarks = nil
 	b := a.recents()
 	b.mu.Lock()
 	if b.timer != nil {

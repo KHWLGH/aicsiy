@@ -303,6 +303,14 @@ func (a *Asset) DemoteToFitProxy(minSide int) bool {
 	return true
 }
 
+// IsAnimated is safe to call while the UI is retiring a cached decoder.
+func (a *Asset) IsAnimated() bool {
+	a.mu.RLock()
+	animated := a.AnimDecoder != nil
+	a.mu.RUnlock()
+	return animated
+}
+
 // AnimInfo returns the frame-level AnimInspector if supported by this asset's animated decoder.
 func (a *Asset) AnimInfo() AnimInspector {
 	if a == nil {

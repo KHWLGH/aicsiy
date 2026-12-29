@@ -125,22 +125,28 @@ func (h *mygoHost) QuitApp() {
 }
 
 func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
+	h.openDialog(h.strings().DialogOpenFileFilter, app.SupportedOpenExtensions(), true, onPicked)
+}
+
+func (h *mygoHost) OpenDataFileDialog(label, extension string, onPicked func([]string)) {
+	h.openDialog(label, []string{extension}, false, onPicked)
+}
+
+func (h *mygoHost) openDialog(label string, extensions []string, multiple bool, onPicked func([]string)) {
 	w := h.window()
 	tr := h.strings()
 	title := tr.DialogOpenFileTitle
-	filterName := tr.DialogOpenFileFilter
-	allFiles := tr.DialogAllFiles
+	if !multiple {
+		title = label
+	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:   w,
 			Title:    title,
-			Multiple: true,
+			Multiple: multiple,
 			Filters: []mygo.FileFilter{
-				{
-					Name:       filterName,
-					Extensions: app.SupportedOpenExtensions(),
-				},
-				{Name: allFiles, Extensions: []string{"*"}},
+				{Name: label, Extensions: extensions},
+				{Name: tr.DialogAllFiles, Extensions: []string{"*"}},
 			},
 		})
 		if err != nil || len(paths) == 0 {
@@ -193,6 +199,10 @@ func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath stri
 		{Name: "HEIC Image", Extensions: []string{"heic"}},
 		{Name: "TIFF Image", Extensions: []string{"tif", "tiff"}},
 		{Name: "BMP Image", Extensions: []string{"bmp"}},
+	}
+	if ext == "json" {
+		title = tr.FilePreset
+		filters = []mygo.FileFilter{{Name: title, Extensions: []string{"json"}}}
 	}
 	if ext != "" {
 		for i, f := range filters {

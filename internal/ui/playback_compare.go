@@ -35,6 +35,7 @@ type playbackW2BState struct {
 	bag            []int  // shuffle bag of remaining playlist indices (SlideshowShuffle)
 	bagGen         uint64 // playlist generation the bag was built for
 	animExportBusy bool
+	cancelExport   context.CancelFunc
 }
 
 // beginSlideshowExtras applies SlideshowPureCanvas and resets the shuffle bag when a slideshow starts.
@@ -722,6 +723,12 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 					expSlot.IgnoreInput(true)
 				}
 				expSlot.Children(func() {
+					if cancel := a.w2b().play.cancelExport; cancel != nil {
+						if animStepBtn(c, "anim-export-cancel", IconWinClose, iconSize, tr.CancelFrameExport).Clicked() {
+							cancel()
+						}
+						return
+					}
 					curTip := fmt.Sprintf(tr.AnimFrameFmt, curIdx+1, total) + " · " + tr.MenuSaveAs
 					if animStepBtn(c, "anim-export-cur", IconSave, iconSize, curTip).Clicked() {
 						a.exportCurrentAnimFrame()
@@ -819,7 +826,10 @@ func (a *AppUI) exportAllAnimFrames() bool {
 
 func (a *AppUI) pickAnimExportDir(all bool) bool {
 	st := a.State
-	if st.Host == nil || a.activeAnimAsset() == nil || a.w2b().play.animExportBusy {
+	if a.w2b().play.animExportBusy {
+		return false
+	}
+	if st.Host == nil || a.activeAnimAsset() == nil {
 		return false
 	}
 	st.Host.OpenFolderDialog(func(dir string) {
@@ -839,22 +849,24 @@ func animExportStem(path string) string {
 	return stem
 }
 
-func uniqueAnimExportDir(parent, base string) string {
-	cand := filepath.Join(parent, base)
-	if _, err := os.Lstat(cand); os.IsNotExist(err) {
-		return cand
+func createAnimExportDir(parent, base string) (string, error) {
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
 	}
-	for i := 2; i < 10000; i++ {
-		cand = filepath.Join(parent, fmt.Sprintf("%s (%d)", base, i))
-		if _, err := os.Lstat(cand); os.IsNotExist(err) {
-			return cand
+	for i := 1; ; i++ {
+		name := base
+		if i > 1 {
+			name = fmt.Sprintf("%s (%d)", base, i)
+		}
+		dir := filepath.Join(parent, name)
+		if err := os.Mkdir(dir, 0o755); !os.IsExist(err) {
+			return dir, err
 		}
 	}
-	return filepath.Join(parent, fmt.Sprintf("%s-%d", base, time.Now().UnixNano()))
 }
 
 // writeAnimFramePNG encodes img as PNG into dir/name (never overwriting existing files).
-func writeAnimFramePNG(dir, name string, img image.Image) (string, error) {
+func writeAnimFramePNG(ctx context.Context, dir, name string, img image.Image) (string, error) {
 	if img == nil {
 		return "", errors.New("empty frame")
 	}
@@ -862,11 +874,7 @@ func writeAnimFramePNG(dir, name string, img image.Image) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dst := uniqueBatchOutputPath(dir, name)
-	if err := editor.SaveOverwriteAtomic(dst, data); err != nil {
-		return "", err
-	}
-	return dst, nil
+	return saveUniqueOutput(ctx, dir, name, data)
 }
 
 // exportAnimFrameSequence writes frames idxs of ins into dir as <stem>_0001.png … honoring ctx.
@@ -887,11 +895,18 @@ func exportAnimFrameSequence(ctx context.Context, ins decoder.AnimInspector, dir
 		}
 		img := ins.FrameImageAt(idx)
 		name := fmt.Sprintf("%s_%0*d.png", stem, width, idx+1)
-		if _, err := writeAnimFramePNG(dir, name, img); err != nil {
+		if _, err := writeAnimFramePNG(ctx, dir, name, img); err != nil {
+			if errors.Is(err, context.Canceled) {
+				errs = append(errs, ctx.Err())
+				break
+			}
 			errs = append(errs, fmt.Errorf("frame %d: %w", idx+1, err))
 			continue
 		}
 		written++
+	}
+	if len(errs) == 1 {
+		return written, errs[0]
 	}
 	return written, errors.Join(errs...)
 }
@@ -910,16 +925,24 @@ func (a *AppUI) exportAnimFramesToDir(dir string, all bool) bool {
 	}
 	tr := a.tr()
 	stem := animExportStem(asset.Path)
+	ctx, cancel := context.WithCancel(context.Background())
+	ps.cancelExport = cancel
 	var job func() (int, string, error)
 	if all {
-		outDir := uniqueAnimExportDir(dir, stem+"_frames")
 		n := ins.FrameCount()
 		idxs := make([]int, n)
 		for i := range idxs {
 			idxs[i] = i
 		}
 		job = func() (int, string, error) {
-			written, err := exportAnimFrameSequence(context.Background(), ins, outDir, stem, idxs)
+			outDir, err := createAnimExportDir(dir, stem+"_frames")
+			if err != nil {
+				return 0, dir, err
+			}
+			written, err := exportAnimFrameSequence(ctx, ins, outDir, stem, idxs)
+			if written == 0 && err != nil {
+				_ = os.Remove(outDir)
+			}
 			return written, outDir, err
 		}
 	} else {
@@ -935,19 +958,25 @@ func (a *AppUI) exportAnimFramesToDir(dir string, all bool) bool {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return 0, dir, err
 			}
-			if _, err := writeAnimFramePNG(dir, name, frame); err != nil {
+			if _, err := writeAnimFramePNG(ctx, dir, name, frame); err != nil {
 				return 0, dir, err
 			}
 			return 1, dir, nil
 		}
 	}
 	finish := func(n int, outDir string, err error) {
+		cancel()
+		ps.cancelExport = nil
 		ps.animExportBusy = false
 		if n > 0 {
 			a.pushToast(fmt.Sprintf(tr.ToastAnimFramesExportedFmt, n, filepath.Base(outDir)))
 		}
 		if err != nil {
-			a.pushToastError(tr.ToastAnimFramesFailed + err.Error())
+			if err == context.Canceled {
+				a.pushToast(fmt.Sprintf(tr.FrameExportStoppedFmt, n))
+			} else {
+				a.pushToastError(tr.ToastAnimFramesFailed + err.Error())
+			}
 		}
 	}
 	ps.animExportBusy = true
@@ -956,7 +985,9 @@ func (a *AppUI) exportAnimFramesToDir(dir string, all bool) bool {
 		finish(job())
 		return true
 	}
+	a.saveWG.Add(1)
 	go func() {
+		defer a.saveWG.Done()
 		n, outDir, err := job()
 		host.Update(func() { finish(n, outDir, err) })
 	}()

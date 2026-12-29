@@ -23,7 +23,7 @@ import (
 )
 
 type saveModalExtraState struct {
-	formatOverride         string // "auto", ".png", ".jpg", ".webp", ".avif", ".jxl", ".tif", ".bmp"
+	formatOverride         string // "auto", ".png", ".jpg", ".webp", ".heic", ".avif", ".jxl", ".tif", ".bmp"
 	qualityOverride        int    // 60..100
 	frameWatermarkExpanded bool
 	frameStyle             editor.PhotoFrameStyle
@@ -58,9 +58,24 @@ func (a *AppUI) saveExtra() *saveModalExtraState {
 	return actual.(*saveModalExtraState)
 }
 
+type exportFormatOption struct {
+	ext, label string
+}
+
+func exportFormatOptions(autoLabel, jpegLabel string) []exportFormatOption {
+	options := []exportFormatOption{
+		{"auto", autoLabel}, {".png", "PNG"}, {".jpg", jpegLabel}, {".webp", "WebP"},
+		{".avif", "AVIF"}, {".jxl", "JXL"}, {".heic", "HEIC"}, {".tif", "TIFF"}, {".bmp", "BMP"},
+	}
+	if autoLabel == "" {
+		return options[1:]
+	}
+	return options
+}
+
 func isLossyExportExt(ext string) bool {
 	switch strings.ToLower(strings.TrimSpace(ext)) {
-	case ".jpg", ".jpeg", ".avif", ".jxl", ".heic", ".heif":
+	case ".jpg", ".jpeg", ".webp", ".avif", ".jxl", ".heic", ".heif":
 		return true
 	default:
 		return false
@@ -105,7 +120,7 @@ func (a *AppUI) buildExportOptionsForSave(source string, asset *decoder.Asset, r
 		PreserveMetadata: !strip,
 		StripEXIF:        strip,
 		SourcePath:       source,
-		StripThumbnail:   rec.HasColorEdits() || rec.HasGeometryEdits() || rec.HasResizeEdits() || len(anns) > 0 || rot90 != 0,
+		StripThumbnail:   rec.HasSpotHeals() || rec.HasColorEdits() || rec.HasGeometryEdits() || rec.HasResizeEdits() || len(anns) > 0 || rot90 != 0,
 	}
 	if !useModalOverrides {
 		return opts
@@ -147,6 +162,7 @@ func (a *AppUI) buildExportOptionsForSave(source string, asset *decoder.Asset, r
 			Opacity: clampF64(op, 0.10, 1.0),
 		}
 	}
+	opts.StripThumbnail = opts.StripThumbnail || opts.Frame.Style != editor.FrameNone || opts.Watermark.Enabled
 	return opts
 }
 
@@ -245,12 +261,13 @@ func (a *AppUI) requestSaveSizeEstimate(source string, asset *decoder.Asset) (in
 			est = int64(math.Round(float64(len(data)) * math.Pow(ratio, 0.88)))
 		}
 		sx.estMu.Lock()
-		if sx.estGen == gen {
+		current := sx.estGen == gen
+		if current {
 			sx.estBytes = est
 			sx.estRunning = false
 		}
 		sx.estMu.Unlock()
-		if host != nil {
+		if current && host != nil {
 			host.Update(func() {})
 		}
 	}()
@@ -318,6 +335,9 @@ func (a *AppUI) openExportOptionsModal() {
 // destroying animations, multi-page frames, HDR dynamic range, or read-only/unencodable formats.
 func (a *AppUI) canOverwriteCurrent() (bool, string) {
 	tr := a.tr()
+	if a.draft != nil && a.draft.copyOnly {
+		return false, tr.DraftChanged
+	}
 	if a.State.Compare.Active {
 		return false, ""
 	}
@@ -370,6 +390,20 @@ func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
 // RequestWindowClose is called by OS window close hooks (Alt+F4, taskbar close, titlebar ×).
 // Returns true if the close may proceed immediately, or false if an unsaved-changes dialog was opened.
 func (a *AppUI) RequestWindowClose(proceed func()) bool {
+	ws := a.w2b()
+	run := ws.batch.currentRun()
+	if (run != nil && !run.finished.Load()) || ws.play.animExportBusy {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return false
+	}
+	if a.exifEdit.saving || a.confirmStripMetaSaving {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return false
+	}
+	if s := &a.exifEdit; s.open && s.original != (editableEXIFValues{s.dateTime, s.desc, s.artist, s.copyright}) {
+		s.errMsg = a.tr().ExifDraftOpen
+		return false
+	}
 	if a.saveInFlight.Load() {
 		a.pushToast(a.tr().SaveInProgressToast)
 		return false
@@ -389,6 +423,9 @@ func (a *AppUI) hasUnsavedEdits() bool {
 }
 
 func (a *AppUI) discardCurrentEdits() {
+	if d := a.draft; d != nil && !d.copyOnly && d.offer == nil {
+		a.deleteDraft()
+	}
 	a.resetLiveEditState()
 	a.State.Viewport.Fit()
 }
@@ -457,6 +494,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 type imageExport struct {
 	editSnapshot
 	source   string
+	hdr      bool
 	size     int64
 	modified time.Time
 	page     int
@@ -479,6 +517,18 @@ func (job imageExport) checkSource(changedMessage string) error {
 }
 
 func (job imageExport) encode(destination string, overwrite bool, hdrWarning string) ([]byte, bool, error) {
+	ext := filepath.Ext(destination)
+	if overwrite && job.options.StripEXIF && !job.options.Watermark.Enabled &&
+		job.options.Frame.Style == editor.FrameNone && !job.recipe.IsModified() &&
+		job.rotation90 == 0 && len(job.annotations.Items) == 0 && job.frame == nil && job.page == 0 {
+		raw, err := os.ReadFile(job.source)
+		if err != nil {
+			return nil, false, err
+		}
+		if clean, ok := stripPrivacyMetadataBytes(raw, ext); ok {
+			return clean, false, nil
+		}
+	}
 	isJPEG := func(path string) bool {
 		ext := filepath.Ext(path)
 		return strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg")
@@ -510,13 +560,32 @@ func (job imageExport) encode(destination string, overwrite bool, hdrWarning str
 			return nil, false, err
 		}
 	}
-	ext := filepath.Ext(destination)
-	if _, hdr := source.(*radiance.Image); hdr && overwrite && !strings.EqualFold(ext, ".png") {
+	linear, hdr := source.(*radiance.Image)
+	if overwrite && ((hdr && !strings.EqualFold(ext, ".png")) || (job.hdr && (!hdr || linear.SDRSource))) {
 		return nil, false, fmt.Errorf("%s", hdrWarning)
 	}
 	rendered := editor.RenderOutput(source, job.recipe, job.rotation90, job.annotations.Items)
 	data, err := editor.EncodeWithOptions(rendered, ext, job.options)
+	if err == nil && overwrite && hdr && !linear.SDRSource {
+		// Check the actual output after all effects have been applied.
+		transfer := editor.ExtractMetadata(data).CICPTransfer
+		if len(data) < 25 || data[24] != 16 || (transfer != 16 && transfer != 18) {
+			return nil, false, fmt.Errorf("%s", hdrWarning)
+		}
+	}
 	return data, false, err
+}
+
+func (a *AppUI) overwriteHasChanges() bool {
+	if a.hasUnsavedEdits() {
+		return true
+	}
+	if a.savePrompt == savePromptNone {
+		return false
+	}
+	opts := a.saveExtra()
+	return a.saveStripEXIF || opts.frameStyle != editor.FrameNone ||
+		(opts.watermarkEnabled && strings.TrimSpace(opts.watermarkText) != "")
 }
 
 func (a *AppUI) startSave(overwrite bool) {
@@ -531,6 +600,10 @@ func (a *AppUI) startSave(overwrite bool) {
 	if inCompare {
 		overwrite = false
 	} else if overwrite {
+		if !a.overwriteHasChanges() {
+			a.pushToast(tr.SaveUnchanged)
+			return
+		}
 		if ok, reason := a.canOverwriteCurrent(); !ok {
 			a.pushToast(reason)
 			overwrite = false
@@ -564,7 +637,7 @@ func (a *AppUI) startSave(overwrite bool) {
 	exportOpts := a.buildExportOptionsForSave(source, asset, rec, rot90, anns, strip, useModalOverrides)
 	job := imageExport{
 		editSnapshot: snap, source: source, page: asset.PageIndex, frame: captureAssetAnimFrame(asset),
-		size: asset.FileSize, modified: asset.SourceModified,
+		size: asset.FileSize, modified: asset.SourceModified, hdr: asset.IsHDR(),
 		options: exportOpts,
 	}
 	a.clearSavePrompt()
@@ -593,7 +666,9 @@ func (a *AppUI) startSave(overwrite bool) {
 					if watcher != nil {
 						watcher.SuppressPath(source, 2*time.Second)
 					}
-					err = editor.SaveOverwriteAtomic(source, data)
+					err = editor.SaveOverwriteChecked(source, data, func() error {
+						return job.checkSource(tr.SaveSourceChanged)
+					})
 				} else {
 					saved, err = editor.SaveCopyAtomic(source, destination, data)
 				}
@@ -736,14 +811,14 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	}
 	tr := a.tr()
 	sx := a.saveExtra()
-	winW, _ := c.Size()
+	winW, winH := c.Size()
 	curPath := a.activeTargetPath()
 	fileName := archive.DisplayName(curPath)
 	_, curAsset, _ := a.activeAsset()
 	dirty := a.hasUnsavedEdits()
 	canOverwrite, overwriteReason := a.canOverwriteCurrent()
 	targetExt := a.effectiveSaveTargetExt(curPath)
-	if sx.formatOverride != "" && sx.formatOverride != "auto" && !strings.EqualFold(sx.formatOverride, filepath.Ext(curPath)) {
+	if sx.formatOverride != "" && sx.formatOverride != "auto" && !editor.SameFormatFamily(sx.formatOverride, filepath.Ext(curPath)) {
 		canOverwrite = false
 	}
 
@@ -786,7 +861,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				a.dismissSavePrompt()
 				return
 			}
-			allowOverwriteBtn := canOverwrite && !sx.exportOptionsOnly && (dirty || a.saveStripEXIF || sx.frameStyle != editor.FrameNone || sx.watermarkEnabled)
+			allowOverwriteBtn := canOverwrite && !sx.exportOptionsOnly && a.overwriteHasChanges()
 			if allowOverwriteBtn && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
 				a.saveOverwriteAndFinish(c)
 				return
@@ -797,14 +872,13 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// 1. Clean Dialog Body (Header + description + inline export overrides + collapsible Frame/Watermark)
-				myui.Column(c).FillWidth().Shrink(0).Padding(20, 22, 16, 22).Gap(10).Children(func() {
-					myui.Column(c).FillWidth().Gap(5).Children(func() {
-						myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
-						myui.Text(c, desc).FontSize(12).LineHeight(1.4).TextColor(ColorTextSecondary)
-					})
-
-					if showExportOpts {
+				// Keep the title and action buttons reachable at the minimum window height.
+				myui.Column(c).FillWidth().Shrink(0).Padding(18, 22, 10, 22).Gap(5).Children(func() {
+					myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
+					myui.Text(c, desc).FontSize(12).LineHeight(1.4).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
+				})
+				if showExportOpts {
+					buildOptions := func() {
 						// Compact single-row format selector + background output size estimate
 						myui.Column(c.Key("save-opt-format-sec")).FillWidth().Gap(7).Children(func() {
 							myui.Row(c.Key("save-opt-format-hdr")).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
@@ -822,19 +896,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 									})
 							})
 
-							fmtOpts := []struct {
-								ext   string
-								label string
-							}{
-								{"auto", tr.ExportFmtAuto},
-								{".png", "PNG"},
-								{".jpg", "JPG"},
-								{".webp", "WebP"},
-								{".avif", "AVIF"},
-								{".jxl", "JXL"},
-								{".tif", "TIFF"},
-								{".bmp", "BMP"},
-							}
+							fmtOpts := exportFormatOptions(tr.ExportFmtAuto, "JPG")
 							myui.Row(c.Key("save-opt-fmt-row")).FillWidth().Gap(4).Wrap().Children(func() {
 								for _, fo := range fmtOpts {
 									fo := fo
@@ -860,7 +922,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 								}
 							})
 
-							// Lossy quality slider (active for JPEG, AVIF, JXL, HEIC)
+							// WebP quality 100 selects lossless encoding.
 							if isLossyExportExt(targetExt) {
 								qf := float64(sx.qualityOverride)
 								myui.Row(c.Key("save-opt-qual-row")).FillWidth().Height(24).Gap(8).AlignItems(myui.Center).Children(func() {
@@ -883,7 +945,11 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 									if nq != sx.qualityOverride {
 										sx.qualityOverride = nq
 									}
-									myui.Text(c, fmt.Sprintf("%d%%", sx.qualityOverride)).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+									qualityText := fmt.Sprintf("%d%%", sx.qualityOverride)
+									if targetExt == ".webp" && sx.qualityOverride == 100 {
+										qualityText = tr.WebPLossless
+									}
+									myui.Text(c, qualityText).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 								})
 							}
 						})
@@ -1096,14 +1162,17 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 								FontSize(11).LineHeight(1.35).TextColor(ColorTextMuted)
 						}
 					}
-				})
+					myui.Scroll(c.Key("save-options-scroll")).FillWidth().MaxHeight(max(winH-204, 64)).Clip().Children(func() {
+						myui.Column(c).FillWidth().Padding(2, 22, 16, 22).Gap(10).Children(buildOptions)
+					})
+				}
 
 				// 2. Crisp 1px architectural dialog hairline
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
 				// 3. Unified Native Desktop Dialog Footer Strip
 				myui.Row(c.Key("save-dialog-footer")).
-					FillWidth().MinHeight(52).Padding(10, 18).Gap(8).Wrap().
+					FillWidth().Shrink(0).MinHeight(52).Padding(10, 18).Gap(8).Wrap().
 					AlignItems(myui.Center).
 					Background(ColorSheetFooterBg).
 					Children(func() {
@@ -1114,6 +1183,12 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 							}
 						}
 
+						if dirty && a.canKeepDraft() && a.savePrompt != savePromptSidebar {
+							if studioDialogBtn(c, "save-keep-draft", tr.DraftSaved, "", dialogBtnGhost).Clicked() {
+								a.keepDraftAndFinish()
+								return
+							}
+						}
 						myui.Spacer(c)
 
 						// Right: Cancel · Overwrite (if supported) · Primary Save As...

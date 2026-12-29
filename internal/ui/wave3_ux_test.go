@@ -13,6 +13,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
+	"aicsiy/internal/editor"
 	"aicsiy/internal/platform"
 
 	myui "github.com/egoist/mygo/ui"
@@ -484,7 +485,10 @@ func TestWave3EXIFEditModalHookFallbackAndCacheRefresh(t *testing.T) {
 
 	// 6. Re-open and test Save to This Image -> overwrite hook invoked, caches invalidated, Inspector refreshed.
 	var gotPath, gotDT, gotDesc, gotArtist, gotCopy string
-	updateEditableEXIFFn = func(path, dateTime, desc, artist, copyright string) error {
+	updateEditableEXIFFn = func(version editor.SourceVersion, path, dateTime, desc, artist, copyright string) error {
+		if !version.Matches(path) {
+			t.Error("overwrite lost the version captured by the EXIF dialog")
+		}
 		gotPath, gotDT, gotDesc, gotArtist, gotCopy = path, dateTime, desc, artist, copyright
 		return nil
 	}

@@ -149,7 +149,16 @@ func TestSetWindowHiddenAndReleaseResources(t *testing.T) {
 		t.Fatal("expected SetWindowHidden(false) to resume background work")
 	}
 
+	uiApp.annExtra()
+	uiApp.saveExtra()
 	uiApp.ReleaseResources()
+	uiApp.ReleaseResources()
+	if _, present := annotateExtraMap.Load(uiApp); present {
+		t.Fatal("annotation state still retains released window")
+	}
+	if _, present := saveModalExtraMap.Load(uiApp); present {
+		t.Fatal("save dialog still retains released window")
+	}
 	if _, stillPresent := editExtraMap.Load(uiApp); stillPresent {
 		t.Fatal("expected ReleaseResources to delete editExtraMap entry")
 	}

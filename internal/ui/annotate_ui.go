@@ -2502,50 +2502,45 @@ func (a *AppUI) annotationItemParts(idx int, it editor.Annotation) (badge, detai
 	}
 }
 
+// pendingText returns the same annotation for export, autosave and commit.
+func (a *AppUI) pendingText() (editor.Annotation, int, bool) {
+	u := &a.annotateUI
+	txt := strings.TrimSpace(u.TextDraft)
+	if !u.EditingText || txt == "" {
+		return editor.Annotation{}, -1, false
+	}
+	idx := u.EditingIdx
+	var item editor.Annotation
+	if idx >= 0 && idx < len(a.Annotations.Items) {
+		item = a.Annotations.Items[idx]
+	} else {
+		idx = -1
+		item = editor.Annotation{
+			Kind: editor.AnnotateText, Width: u.strokeWidthNorm(),
+			X0: u.TextAnchorX, Y0: u.TextAnchorY, X1: u.TextAnchorX, Y1: u.TextAnchorY,
+		}
+	}
+	item.Text, item.Color = txt, u.currentColor()
+	item.TextStyle, item.TextFont = u.TextStyle, u.TextFont
+	item.TextAlign, item.FontFamily = a.annExtra().textAlign, u.TextFontFamily
+	item.TextScale, item.Opacity = u.effectiveTextScale(), u.effectiveOpacity()
+	item.Bold, item.Italic, item.Underline = u.TextBold, u.TextItalic, u.TextUnderline
+	return item, idx, true
+}
+
 func (a *AppUI) commitPendingText() {
 	if !a.annotateUI.EditingText {
 		return
 	}
-	ex := a.annExtra()
-	txt := strings.TrimSpace(a.annotateUI.TextDraft)
-	if txt != "" {
-		if a.annotateUI.EditingIdx >= 0 && a.annotateUI.EditingIdx < len(a.Annotations.Items) {
+	if item, idx, ok := a.pendingText(); ok {
+		if idx >= 0 {
 			a.Annotations.RecordSnapshot()
-			it := &a.Annotations.Items[a.annotateUI.EditingIdx]
-			it.Text = txt
-			it.Color = a.annotateUI.currentColor()
-			it.TextStyle = a.annotateUI.TextStyle
-			it.TextFont = a.annotateUI.TextFont
-			it.TextAlign = ex.textAlign
-			it.FontFamily = a.annotateUI.TextFontFamily
-			it.TextScale = a.annotateUI.effectiveTextScale()
-			it.Bold = a.annotateUI.TextBold
-			it.Italic = a.annotateUI.TextItalic
-			it.Underline = a.annotateUI.TextUnderline
-			it.Opacity = a.annotateUI.effectiveOpacity()
-			a.annotateUI.SelectedIdx = a.annotateUI.EditingIdx
+			a.Annotations.Items[idx] = item
 		} else {
-			a.Annotations.Push(editor.Annotation{
-				Kind:       editor.AnnotateText,
-				X0:         a.annotateUI.TextAnchorX,
-				Y0:         a.annotateUI.TextAnchorY,
-				X1:         a.annotateUI.TextAnchorX,
-				Y1:         a.annotateUI.TextAnchorY,
-				Color:      a.annotateUI.currentColor(),
-				Width:      a.annotateUI.strokeWidthNorm(),
-				Text:       txt,
-				TextStyle:  a.annotateUI.TextStyle,
-				TextFont:   a.annotateUI.TextFont,
-				TextAlign:  ex.textAlign,
-				FontFamily: a.annotateUI.TextFontFamily,
-				TextScale:  a.annotateUI.effectiveTextScale(),
-				Bold:       a.annotateUI.TextBold,
-				Italic:     a.annotateUI.TextItalic,
-				Underline:  a.annotateUI.TextUnderline,
-				Opacity:    a.annotateUI.effectiveOpacity(),
-			})
-			a.annotateUI.SelectedIdx = len(a.Annotations.Items) - 1
+			a.Annotations.Push(item)
+			idx = len(a.Annotations.Items) - 1
 		}
+		a.annotateUI.SelectedIdx = idx
 	}
 	a.annotateUI.EditingText = false
 	a.annotateUI.EditingIdx = -1

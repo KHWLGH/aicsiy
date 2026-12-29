@@ -756,6 +756,35 @@ type Strings struct {
 	SaveStripEXIFLabel        string
 	SaveStripEXIFHint         string
 	SaveNotReady              string
+	SaveUnchanged             string
+	ExifDraftOpen             string
+	GalleryHiddenFmt          string
+	BatchIncludeHiddenFmt     string
+	GalleryUnknownFmt         string
+	GalleryBadTypeFmt         string
+	BatchFirstOnly            string
+	BatchSkipSequences        string
+	BatchRetryFmt             string
+	BatchResultFmt            string
+	BatchNotStarted           string
+	BatchCanceled             string
+	FilePreset                string
+	FileLUT                   string
+	WebPLossless              string
+	AddPageBookmark           string
+	RemovePageBookmark        string
+	PageBookmarkFmt           string
+	ArchiveResumeFmt          string
+	ArchiveStart              string
+	DraftEnable               string
+	DraftHelp                 string
+	RestoreDraft              string
+	DiscardDraft              string
+	DraftChanged              string
+	DraftSaved                string
+	ArchivePageMissing        string
+	CancelFrameExport         string
+	FrameExportStoppedFmt     string
 	SaveSourceChanged         string
 	SaveTimeout               string
 	SaveNoOverwriteTemp       string

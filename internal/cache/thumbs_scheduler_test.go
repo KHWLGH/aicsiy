@@ -10,6 +10,22 @@ import (
 	"testing/synctest"
 )
 
+func TestThumbnailViewportPrecedesSpeculativeRows(t *testing.T) {
+	ts := NewThumbStore(16, nil)
+	defer ts.Clear()
+	ts.SetForegroundBusy(true)
+	ts.SetViewport(map[string]bool{"middle": true, "edge": true}, map[string]bool{"middle": true})
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.pending = []*thumbEntry{{key: "middle"}, {key: "edge"}}
+	if first := ts.nextLocalLocked(); first == nil || first.key != "middle" {
+		t.Fatalf("expected visible row first, got %v", first)
+	}
+	if second := ts.nextLocalLocked(); second == nil || second.key != "edge" {
+		t.Fatalf("speculative row lost: %v", second)
+	}
+}
+
 func TestThumbStoreBusyCloudQueueAndResume(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "local.jpg")
 	synctest.Test(t, func(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
@@ -30,9 +31,6 @@ const (
 	batchModeTrash
 )
 
-// batchConvertFormats lists the target formats offered by the batch transcoder.
-var batchConvertFormats = []string{".jpg", ".png", ".webp", ".avif", ".jxl", ".heic", ".tif"}
-
 // batchConvertQualities lists the lossy quality presets offered by the batch transcoder.
 var batchConvertQualities = []int{70, 80, 90, 95, 100}
 
@@ -41,14 +39,27 @@ type batchConvertRun struct {
 	cancel   context.CancelFunc
 	total    int
 	done     atomic.Int32
-	failed   atomic.Int32
 	finished atomic.Bool
+	summary  string
+	results  []batchResult
+	scroll   myui.ScrollState
+}
+
+type batchResult struct {
+	source string
+	output string
+	err    error
 }
 
 // batchModalState holds the batch rename / transcode / trash dialog state.
 type batchModalState struct {
-	mode  batchModalMode
-	paths []string
+	mode          batchModalMode
+	paths         []string
+	allPaths      []string
+	visiblePaths  []string
+	includeHidden bool
+	preview       renamePreview
+	previewScroll myui.ScrollState
 
 	renamePattern string
 	renameStart   string
@@ -59,6 +70,7 @@ type batchModalState struct {
 	convOutDir   string
 	convLongEdge string
 	convStrip    bool
+	firstOnly    bool
 	convRecipe   bool
 
 	runMu sync.Mutex
@@ -94,6 +106,51 @@ func batchEditablePaths(paths []string) []string {
 	return out
 }
 
+func (a *AppUI) visibleBatchPaths(paths []string) []string {
+	pl := a.State.Playlist
+	if !a.State.GalleryOpen || (a.galleryQuery == "" && pl.FilterKind() == app.FilterAll) {
+		return paths
+	}
+	matches := pl.Filter(a.galleryQuery)
+	visible := make(map[string]bool, len(matches))
+	for _, match := range matches {
+		visible[match.Path] = true
+	}
+	var out []string
+	for _, path := range paths {
+		if visible[path] {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+func (a *AppUI) setBatchScope(paths []string) {
+	s := &a.w2b().batch
+	s.resetPreview()
+	s.allPaths = paths
+	s.visiblePaths = a.visibleBatchPaths(paths)
+	s.paths = s.visiblePaths
+	s.includeHidden = false
+}
+
+func (a *AppUI) batchScopeRow(c *myui.Context, enabled bool) {
+	s := &a.w2b().batch
+	hidden := len(s.allPaths) - len(s.visiblePaths)
+	if hidden <= 0 {
+		return
+	}
+	label := fmt.Sprintf(a.tr().BatchIncludeHiddenFmt, hidden)
+	if batchCheckRow(c, "batch-include-hidden", label, s.includeHidden, enabled).Clicked() && enabled {
+		s.includeHidden = !s.includeHidden
+		s.paths = s.visiblePaths
+		if s.includeHidden {
+			s.paths = s.allPaths
+		}
+		s.resetPreview()
+	}
+}
+
 // batchModalOpen reports whether a batch dialog (rename / transcode / trash) is visible.
 func (a *AppUI) batchModalOpen() bool {
 	return a.w2b().batch.mode != batchModeNone
@@ -103,9 +160,11 @@ func (a *AppUI) closeBatchModal() {
 	s := &a.w2b().batch
 	if r := s.currentRun(); r != nil && !r.finished.Load() {
 		r.cancel()
+		return
 	}
 	s.mode = batchModeNone
-	s.paths = nil
+	s.resetPreview()
+	s.paths, s.allPaths, s.visiblePaths = nil, nil, nil
 	s.renameErr = ""
 	s.setRun(nil)
 }
@@ -122,7 +181,7 @@ func (a *AppUI) openBatchRename(paths []string) bool {
 	}
 	s := &a.w2b().batch
 	s.mode = batchModeRename
-	s.paths = targets
+	a.setBatchScope(targets)
 	if s.renamePattern == "" {
 		s.renamePattern = defaultBatchRenamePrefix(targets[0])
 	}
@@ -159,15 +218,18 @@ func (a *AppUI) openBatchConvert(paths []string) bool {
 		return true
 	}
 	s.mode = batchModeConvert
-	s.paths = targets
+	a.setBatchScope(targets)
 	s.setRun(nil)
 	if s.convFormat == "" {
-		s.convFormat = ".jpg"
+		s.convFormat = a.State.Settings.ExportFormat
+		if s.convFormat == "" || s.convFormat == "auto" {
+			s.convFormat = ".jpg"
+		}
 	}
 	if s.convQuality == 0 {
 		q := a.State.Settings.JPEGQuality
 		if q < 60 || q > 100 {
-			q = 90
+			q = 92
 		}
 		s.convQuality = q
 	}
@@ -175,6 +237,7 @@ func (a *AppUI) openBatchConvert(paths []string) bool {
 		base := archive.ContainerPath(targets[0])
 		s.convOutDir = filepath.Join(filepath.Dir(base), "aicsiy-export")
 	}
+	s.firstOnly = false
 	s.convStrip = !a.State.Settings.PreserveMetadata
 	s.convRecipe = s.convRecipe && a.hasCopiedRecipe
 	a.dismissTransientPopovers()
@@ -191,13 +254,13 @@ func (a *AppUI) openBatchTrash(paths []string) bool {
 	if len(targets) == 0 {
 		return false
 	}
-	if !a.State.Settings.ConfirmDelete {
+	s := &a.w2b().batch
+	a.setBatchScope(targets)
+	if !a.State.Settings.ConfirmDelete && len(s.visiblePaths) == len(targets) {
 		a.trashBatchPaths(targets)
 		return true
 	}
-	s := &a.w2b().batch
 	s.mode = batchModeTrash
-	s.paths = targets
 	a.dismissTransientPopovers()
 	return true
 }
@@ -210,6 +273,7 @@ func (a *AppUI) forgetPathCaches(p string) {
 		a.metaStore.Invalidate(p)
 	}
 	a.invalidateThumbAlpha(p)
+	a.invalidateEXIFExtra(p)
 }
 
 // trashBatchPaths moves paths to the Recycle Bin (asynchronously on desktop hosts) and prunes the playlist.
@@ -277,6 +341,9 @@ func (a *AppUI) handleBatchModalKey(key myui.Key, mod myui.Modifiers) bool {
 		if mod == 0 {
 			switch s.mode {
 			case batchModeTrash:
+				if len(s.paths) == 0 {
+					return true
+				}
 				paths := s.paths
 				a.closeBatchModal()
 				a.trashBatchPaths(paths)
@@ -355,6 +422,10 @@ func expandBatchRenamePattern(pattern, src string, n, width int, date time.Time)
 // planBatchRename computes the rename plan with live conflict detection (invalid names,
 // duplicates inside the batch, and existing files that are not themselves being renamed).
 func planBatchRename(paths []string, pattern string, start int) []batchRenameItem {
+	return planBatchRenameContext(context.Background(), paths, pattern, start)
+}
+
+func planBatchRenameContext(ctx context.Context, paths []string, pattern string, start int) []batchRenameItem {
 	if len(paths) == 0 {
 		return nil
 	}
@@ -366,6 +437,9 @@ func planBatchRename(paths []string, pattern string, start int) []batchRenameIte
 	plan := make([]batchRenameItem, len(paths))
 	seen := make(map[string]int, len(paths))
 	for i, src := range paths {
+		if ctx.Err() != nil {
+			return nil
+		}
 		var mod time.Time
 		if strings.Contains(pattern, "{date}") {
 			if info, err := os.Stat(src); err == nil {
@@ -431,31 +505,36 @@ func executeBatchRename(plan []batchRenameItem) ([]batchRenameItem, error) {
 	for i, it := range work {
 		tmps[i] = filepath.Join(filepath.Dir(it.Src), fmt.Sprintf(".aicsiy-ren-%s-%d.tmp", stamp, i))
 	}
+	// Use exclusive moves both ways. A concurrent file creation must never be
+	// overwritten by a commit or by its rollback.
+	rollback := func(cause error, staged, committed int) error {
+		errs := []error{cause}
+		for i := committed - 1; i >= 0; i-- {
+			if err := platform.MoveNewFile(work[i].Dst, tmps[i]); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", work[i].Dst, err))
+				tmps[i] = ""
+			}
+		}
+		for i := staged - 1; i >= 0; i-- {
+			if tmps[i] == "" {
+				continue
+			}
+			if err := platform.MoveNewFile(tmps[i], work[i].Src); err != nil {
+				errs = append(errs, fmt.Errorf("%s → %s: %w", tmps[i], work[i].Src, err))
+			}
+		}
+		return errors.Join(errs...)
+	}
 	// Phase 1: src → temp
 	for i, it := range work {
-		if err := os.Rename(it.Src, tmps[i]); err != nil {
-			for j := i - 1; j >= 0; j-- {
-				_ = os.Rename(tmps[j], work[j].Src)
-			}
-			return nil, err
+		if err := platform.MoveNewFile(it.Src, tmps[i]); err != nil {
+			return nil, rollback(fmt.Errorf("%s: %w", it.Src, err), i, 0)
 		}
 	}
 	// Phase 2: temp → dst
 	for i, it := range work {
-		var err error
-		if _, statErr := os.Lstat(it.Dst); statErr == nil {
-			err = fmt.Errorf("file already exists: %s", filepath.Base(it.Dst))
-		} else {
-			err = os.Rename(tmps[i], it.Dst)
-		}
-		if err != nil {
-			for j := i - 1; j >= 0; j-- {
-				_ = os.Rename(work[j].Dst, tmps[j])
-			}
-			for j := len(work) - 1; j >= 0; j-- {
-				_ = os.Rename(tmps[j], work[j].Src)
-			}
-			return nil, err
+		if err := platform.MoveNewFile(tmps[i], it.Dst); err != nil {
+			return nil, rollback(fmt.Errorf("%s: %w", it.Dst, err), len(work), i)
 		}
 	}
 	return work, nil
@@ -469,7 +548,58 @@ func (a *AppUI) batchRenameStart() int {
 	return n
 }
 
-// batchRenamePlan returns the live preview plan for the open rename dialog.
+type renamePreview struct {
+	pattern string
+	start   int
+	plan    []batchRenameItem
+	cancel  context.CancelFunc
+	ready   chan []batchRenameItem
+}
+
+func (s *batchModalState) resetPreview() {
+	if s.preview.cancel != nil {
+		s.preview.cancel()
+	}
+	s.preview = renamePreview{}
+	s.previewScroll = myui.ScrollState{}
+}
+
+func (a *AppUI) previewRename() []batchRenameItem {
+	s := &a.w2b().batch
+	pattern, start := s.renamePattern, a.batchRenameStart()
+	p := &s.preview
+	if p.pattern != pattern || p.start != start {
+		s.resetPreview()
+		p.pattern, p.start = pattern, start
+		if len(s.paths) <= 64 {
+			p.plan = planBatchRename(s.paths, pattern, start)
+		} else {
+			ctx, cancel := context.WithCancel(context.Background())
+			ready := make(chan []batchRenameItem, 1)
+			p.cancel, p.ready = cancel, ready
+			paths, host := s.paths, a.State.Host
+			go func() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(60 * time.Millisecond):
+				}
+				ready <- planBatchRenameContext(ctx, paths, pattern, start)
+				if ctx.Err() == nil && host != nil {
+					host.Update(func() {})
+				}
+			}()
+		}
+	}
+	select {
+	case p.plan = <-p.ready:
+		p.ready = nil
+	default:
+	}
+	return p.plan
+}
+
+// Recheck the filesystem on apply even if the preview is cached.
 func (a *AppUI) batchRenamePlan() []batchRenameItem {
 	s := &a.w2b().batch
 	return planBatchRename(s.paths, s.renamePattern, a.batchRenameStart())
@@ -485,6 +615,7 @@ func (a *AppUI) applyBatchRename() bool {
 	}
 	plan := a.batchRenamePlan()
 	if n := batchRenameConflicts(plan); n > 0 || len(plan) == 0 {
+		s.resetPreview()
 		s.renameErr = fmt.Sprintf(tr.ToastBatchRenameFailFmt, strconv.Itoa(n))
 		return false
 	}
@@ -494,37 +625,33 @@ func (a *AppUI) applyBatchRename() bool {
 			st.Watcher.SuppressPath(it.Dst, 3*time.Second)
 		}
 	}
-	cur := st.Playlist.Current()
+	st.StopGalleryScan()
+	a.thumbStore.CancelOutside(nil)
+	a.galleryCancelKey.valid = false
 	done, err := executeBatchRename(plan)
 	if err != nil {
+		s.resetPreview()
 		s.renameErr = err.Error()
 		a.pushToastError(fmt.Sprintf(tr.ToastBatchRenameFailFmt, err.Error()))
 		return false
 	}
-	curRenamed := false
+	mapping := make(map[string]string, len(done))
+	selected := a.gallerySelectionPaths()
 	for _, it := range done {
-		wasSel := a.galleryIsSelected(it.Src)
-		a.gallerySetSelected(it.Src, false)
-		if wasSel {
-			a.gallerySetSelected(it.Dst, true)
-		}
+		mapping[platform.PathKey(it.Src)] = it.Dst
 		a.forgetPathCaches(it.Src)
-		if st.Cache != nil {
-			st.Cache.RenameReady(it.Src, it.Dst)
+		a.forgetPathCaches(it.Dst)
+	}
+	st.ApplyBatchRename(mapping)
+	a.galleryClearSelection()
+	for _, path := range selected {
+		if dst, ok := mapping[platform.PathKey(path)]; ok {
+			path = dst
 		}
-		st.Playlist.RenamePath(it.Src, it.Dst)
-		if st.OnFileRenamed != nil {
-			st.OnFileRenamed(it.Src, it.Dst)
-		}
-		if platform.EqualPath(it.Src, cur) {
-			curRenamed = true
-		}
+		a.gallerySetSelected(path, true)
 	}
 	if st.Watcher != nil {
 		st.Watcher.MarkDirSynced(3 * time.Second)
-	}
-	if curRenamed {
-		st.ReloadCurrentFile()
 	}
 	a.pushToast(fmt.Sprintf(tr.ToastBatchRenamedFmt, len(done)))
 	a.closeBatchModal()
@@ -543,28 +670,42 @@ type batchConvertJob struct {
 	Quality   int
 	LongEdge  int
 	StripMeta bool
+	FirstOnly bool
 	Recipe    *editor.Recipe
 }
 
-func uniqueBatchOutputPath(dir, base string) string {
-	cand := filepath.Join(dir, base)
-	if _, err := os.Lstat(cand); os.IsNotExist(err) {
-		return cand
-	}
-	ext := filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-	for i := 1; i < 100000; i++ {
-		cand = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-		if _, err := os.Lstat(cand); os.IsNotExist(err) {
-			return cand
+// Each generated name is claimed by an exclusive commit, including across windows.
+func saveUniqueOutput(ctx context.Context, dir, name string, data []byte) (string, error) {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for seq := 0; ; seq++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
+		candidate := name
+		if seq > 0 {
+			candidate = fmt.Sprintf("%s (%d)%s", stem, seq, ext)
+		}
+		path := filepath.Join(dir, candidate)
+		if _, err := os.Lstat(path); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		err := editor.SaveNewAtomic(ctx, path, data)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return path, nil
 	}
-	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().UnixNano(), ext))
 }
 
 // convertBatchItem decodes, optionally grades / downsizes, encodes and writes one file.
 func convertBatchItem(ctx context.Context, job batchConvertJob, src string) (string, error) {
-	img, _, err := decoder.DecodeSourcePage(ctx, src, 0)
+	img, archiveData, err := decoder.DecodeBatchSource(ctx, src, job.FirstOnly)
 	if err != nil {
 		return "", err
 	}
@@ -590,9 +731,11 @@ func convertBatchItem(ctx context.Context, job batchConvertJob, src string) (str
 		PreserveMetadata: !job.StripMeta,
 		StripEXIF:        job.StripMeta,
 		StripThumbnail:   true,
+		SourcePath:       src,
 	}
-	if !archive.IsVirtualPath(src) {
-		opts.SourcePath = src
+	if archiveData != nil {
+		opts.Metadata = editor.ExtractMetadata(archiveData)
+		opts.SourcePath = ""
 	}
 	data, err := editor.EncodeWithOptions(img, job.Ext, opts)
 	if err != nil {
@@ -600,13 +743,12 @@ func convertBatchItem(ctx context.Context, job batchConvertJob, src string) (str
 	}
 	name := sanitizeExportFileName(archive.DisplayName(src))
 	stem := strings.TrimSuffix(name, filepath.Ext(name))
-	dst := uniqueBatchOutputPath(job.OutDir, stem+job.Ext)
-	return editor.SaveCopyAtomic(src, dst, data)
+	return saveUniqueOutput(ctx, job.OutDir, stem+job.Ext, data)
 }
 
 // runBatchConvert transcodes every job path sequentially, honoring ctx cancellation and
 // reporting progress after each file. It returns the written outputs and per-file errors.
-func runBatchConvert(ctx context.Context, job batchConvertJob, progress func(done int, err error)) ([]string, []error) {
+func runBatchConvert(ctx context.Context, job batchConvertJob, progress func(done int, output string, err error)) ([]string, []error) {
 	if err := os.MkdirAll(job.OutDir, 0o755); err != nil {
 		return nil, []error{err}
 	}
@@ -624,7 +766,7 @@ func runBatchConvert(ctx context.Context, job batchConvertJob, progress func(don
 			written = append(written, out)
 		}
 		if progress != nil {
-			progress(i+1, err)
+			progress(i+1, out, err)
 		}
 	}
 	return written, errs
@@ -648,6 +790,7 @@ func (a *AppUI) batchConvertJobFromState() batchConvertJob {
 		Quality:   s.convQuality,
 		LongEdge:  parseLongEdge(s.convLongEdge),
 		StripMeta: s.convStrip,
+		FirstOnly: s.firstOnly,
 	}
 	if s.convRecipe && a.hasCopiedRecipe {
 		rec := editor.NewRecipe()
@@ -673,37 +816,99 @@ func (a *AppUI) startBatchConvert() bool {
 	s.setRun(run)
 	tr := a.tr()
 	host := a.State.Host
+	results := make([]batchResult, len(job.Paths))
+	for i, path := range job.Paths {
+		results[i].source = path
+	}
+	progress := func(done int, output string, err error) {
+		results[done-1].output, results[done-1].err = output, err
+		run.done.Store(int32(done))
+		if host != nil && a.shellExtras() != nil {
+			host.Update(func() {})
+		}
+	}
 	finish := func(written []string, errs []error) {
 		run.finished.Store(true)
 		cancel()
+		if s.currentRun() != run {
+			return
+		}
 		if len(written) > 0 {
 			a.pushToast(fmt.Sprintf(tr.ToastBatchConvertedFmt, len(written)))
 		}
-		if err := errors.Join(errs...); err != nil && !errors.Is(err, context.Canceled) {
-			a.pushToastError(fmt.Sprintf(tr.ToastBatchConvertFailFmt, err.Error()))
-		}
-		if cur := a.w2b().batch.currentRun(); cur == run && a.w2b().batch.mode == batchModeConvert && len(errs) == 0 {
+		if len(errs) == 0 {
 			a.closeBatchModal()
+			return
 		}
-	}
-	progress := func(done int, err error) {
-		run.done.Store(int32(done))
-		if err != nil {
-			run.failed.Add(1)
+		run.results = results
+		s.paths = nil
+		failed := 0
+		for _, result := range results {
+			if result.output != "" {
+				continue
+			}
+			s.paths = append(s.paths, result.source)
+			if result.err != nil && !errors.Is(result.err, context.Canceled) {
+				failed++
+			}
 		}
-		if host != nil && a.shellExtras() != nil {
-			host.Update(func() {})
+		s.allPaths, s.visiblePaths = s.paths, s.paths
+		run.summary = fmt.Sprintf(tr.BatchResultFmt, len(written), failed, len(s.paths)-failed)
+		for _, err := range errs {
+			if errors.Is(err, context.Canceled) {
+				continue
+			}
+			msg := err.Error()
+			if errors.Is(err, decoder.ErrSequence) {
+				msg = strings.Replace(msg, decoder.ErrSequence.Error(), tr.BatchSkipSequences, 1)
+			}
+			a.pushToastError(fmt.Sprintf(tr.ToastBatchConvertFailFmt, msg))
+			break
 		}
 	}
 	if host == nil || a.shellExtras() == nil {
 		finish(runBatchConvert(ctx, job, progress))
 		return true
 	}
+	a.saveWG.Add(1)
 	go func() {
+		defer a.saveWG.Done()
 		written, errs := runBatchConvert(ctx, job, progress)
 		host.Update(func() { finish(written, errs) })
 	}()
 	return true
+}
+
+func (a *AppUI) buildBatchResults(c *myui.Context, run *batchConvertRun) {
+	tr := a.tr()
+	myui.Text(c, run.summary).FontSize(12).TextColor(ColorTextPrimary)
+	const stride = 22
+	list := myui.Scroll(c.Key("batch-results")).FillWidth().MaxHeight(154).Clip()
+	list.TrackScroll(&run.scroll)
+	list.Children(func() {
+		myui.Column(c).FillWidth().Children(func() {
+			start := min(max(int(run.scroll.Y)/stride-2, 0), max(len(run.results)-9, 0))
+			end := min(start+12, len(run.results))
+			myui.Box(c).Height(float32(start * stride)).Shrink(0)
+			for _, item := range run.results[start:end] {
+				detail, color := tr.BatchNotStarted, ColorTextMuted
+				switch {
+				case item.output != "":
+					detail, color = item.output, ColorTextSecondary
+				case errors.Is(item.err, context.Canceled):
+					detail = tr.BatchCanceled
+				case errors.Is(item.err, decoder.ErrSequence):
+					detail = tr.BatchSkipSequences
+				case item.err != nil:
+					detail, color = item.err.Error(), ColorDangerText
+				}
+				myui.Text(c, archive.DisplayName(item.source)+" → "+detail).
+					Height(stride).FillWidth().Shrink(0).FontSize(11).TextColor(color).
+					SingleLine().TruncateMiddle().Tooltip(item.source + " → " + detail)
+			}
+			myui.Box(c).Height(float32((len(run.results) - end) * stride)).Shrink(0)
+		})
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -757,7 +962,7 @@ func (a *AppUI) buildBatchModal(c *myui.Context) {
 				a.closeBatchModal()
 				return
 			}
-			if s.mode == batchModeTrash && backdrop.OverlayShortcut(0, myui.KeyEnter) {
+			if s.mode == batchModeTrash && len(s.paths) > 0 && backdrop.OverlayShortcut(0, myui.KeyEnter) {
 				paths := s.paths
 				a.closeBatchModal()
 				a.trashBatchPaths(paths)
@@ -836,7 +1041,7 @@ func batchCheckRow(c *myui.Context, key, label string, checked, enabled bool) my
 func (a *AppUI) buildBatchRenameBody(c *myui.Context, title string) {
 	tr := a.tr()
 	s := &a.w2b().batch
-	plan := a.batchRenamePlan()
+	plan := a.previewRename()
 	conflicts := batchRenameConflicts(plan)
 
 	myui.Column(c).FillWidth().Padding(18, 22, 12, 22).Gap(10).Children(func() {
@@ -854,6 +1059,7 @@ func (a *AppUI) buildBatchRenameBody(c *myui.Context, title string) {
 			batchFieldLabel(c, tr.BatchRenameStartLbl)
 			batchTextInput(c, "batch-rename-start", &s.renameStart, "1", tr.BatchRenameStartLbl, 64)
 		})
+		a.batchScopeRow(c, true)
 		myui.Text(c, tr.BatchRenamePatternHint).FontSize(11).TextColor(ColorTextMuted)
 	})
 
@@ -861,10 +1067,21 @@ func (a *AppUI) buildBatchRenameBody(c *myui.Context, title string) {
 		batchFieldLabel(c, tr.BatchRenamePreviewHdr)
 		list := myui.Scroll(c.Key("batch-rename-preview")).FillWidth().MaxHeight(240).Clip().
 			Radius(RadiusControl).Background(ColorSettingsCardBg).Border(1, ColorSettingsCardBorder)
+		list.TrackScroll(&s.previewScroll)
 		list.Children(func() {
-			myui.Column(c).FillWidth().Padding(6, 10).Gap(2).Children(func() {
-				for i, it := range plan {
-					row := myui.Row(c.Key("batch-rename-row-"+strconv.Itoa(i))).FillWidth().Height(22).Gap(8).AlignItems(myui.Center)
+			myui.Column(c).FillWidth().Padding(6, 10).Children(func() {
+				if s.preview.ready != nil {
+					myui.Text(c, "…").FontSize(12).TextColor(ColorTextMuted)
+				}
+				const stride = 24
+				start := min(max(int(s.previewScroll.Y)/stride-2, 0), max(len(plan)-12, 0))
+				end := min(start+16, len(plan))
+				if start > 0 {
+					myui.Box(c).Height(float32(start * stride)).Shrink(0)
+				}
+				for i := start; i < end; i++ {
+					it := plan[i]
+					row := myui.Row(c.Key("batch-rename-row-" + strconv.Itoa(i))).FillWidth().Height(stride).Shrink(0).Gap(8).AlignItems(myui.Center)
 					if it.Conflict != "" {
 						row.Tooltip(it.Conflict)
 					}
@@ -883,6 +1100,9 @@ func (a *AppUI) buildBatchRenameBody(c *myui.Context, title string) {
 						}
 					})
 				}
+				if end < len(plan) {
+					myui.Box(c).Height(float32((len(plan) - end) * stride)).Shrink(0)
+				}
 			})
 		})
 		if s.renameErr != "" {
@@ -898,7 +1118,7 @@ func (a *AppUI) buildBatchRenameBody(c *myui.Context, title string) {
 			return
 		}
 		apply := studioDialogBtn(c, "batch-rename-apply", tr.BatchRenameApplyBtn, "Enter", dialogBtnPrimary)
-		if conflicts > 0 {
+		if conflicts > 0 || len(plan) == 0 {
 			apply.Opacity(0.45)
 		} else if apply.Clicked() {
 			a.applyBatchRename()
@@ -912,21 +1132,22 @@ func (a *AppUI) buildBatchConvertBody(c *myui.Context, title string) {
 	run := s.currentRun()
 	running := run != nil && !run.finished.Load()
 
-	myui.Column(c).FillWidth().Padding(18, 22, 14, 22).Gap(12).Children(func() {
+	_, winH := c.Size()
+	buildOptions := func() {
 		myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 			myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
 			myui.Spacer(c)
 			myui.Text(c, fmt.Sprintf(tr.GallerySelectedFmt, len(s.paths))).FontSize(11.5).TextColor(ColorTextMuted).NoWrap()
 		})
 
+		a.batchScopeRow(c, !running && run == nil)
 		// Target format
 		myui.Column(c).FillWidth().Gap(6).Children(func() {
 			batchFieldLabel(c, tr.BatchConvertFormatLbl)
 			myui.Row(c.Key("batch-conv-formats")).Gap(2).Padding(2).Radius(RadiusControl).
 				Background(ColorMatteTrackBg).Border(1, ColorControlBorder).Wrap().Children(func() {
-				for _, ext := range batchConvertFormats {
-					ext := ext
-					lbl := strings.ToUpper(strings.TrimPrefix(ext, "."))
+				for _, opt := range exportFormatOptions("", "JPG") {
+					ext, lbl := opt.ext, opt.label
 					act := s.convFormat == ext
 					btn := myui.Box(c.Key("batch-conv-fmt-"+lbl)).Height(22).Padding(0, 10).Center().
 						Radius(RadiusSubControl).Cursor(myui.CursorPointer).Label(lbl)
@@ -950,9 +1171,13 @@ func (a *AppUI) buildBatchConvertBody(c *myui.Context, title string) {
 		})
 
 		// Lossy quality presets
-		lossy := s.convFormat != ".png" && s.convFormat != ".tif"
+		lossy := isLossyExportExt(s.convFormat)
 		myui.Column(c).FillWidth().Gap(6).Children(func() {
-			batchFieldLabel(c, tr.BatchConvertQualityLbl)
+			qualityLabel := tr.BatchConvertQualityLbl
+			if lossy {
+				qualityLabel += fmt.Sprintf(" · %d%%", s.convQuality)
+			}
+			batchFieldLabel(c, qualityLabel)
 			track := myui.Row(c.Key("batch-conv-quality")).Gap(2).Padding(2).Radius(RadiusControl).
 				Background(ColorMatteTrackBg).Border(1, ColorControlBorder).Shrink(0)
 			if !lossy {
@@ -962,6 +1187,9 @@ func (a *AppUI) buildBatchConvertBody(c *myui.Context, title string) {
 				for _, q := range batchConvertQualities {
 					q := q
 					lbl := strconv.Itoa(q)
+					if s.convFormat == ".webp" && q == 100 {
+						lbl = tr.WebPLossless
+					}
 					act := s.convQuality == q
 					btn := myui.Box(c.Key("batch-conv-q-"+lbl)).Height(22).Padding(0, 10).Center().
 						Radius(RadiusSubControl).Cursor(myui.CursorPointer).Label(tr.BatchConvertQualityLbl + " " + lbl)
@@ -1010,7 +1238,13 @@ func (a *AppUI) buildBatchConvertBody(c *myui.Context, title string) {
 			s.convRecipe = !s.convRecipe
 		}
 
-		if run != nil {
+		if batchCheckRow(c, "batch-first-only", tr.BatchFirstOnly, s.firstOnly, !running).Clicked() && !running {
+			s.firstOnly = !s.firstOnly
+		}
+		if run != nil && run.summary != "" {
+			a.buildBatchResults(c, run)
+		}
+		if running {
 			done := int(run.done.Load())
 			frac := float32(done) / float32(max(run.total, 1))
 			myui.Column(c.Key("batch-conv-progress")).FillWidth().Gap(5).Children(func() {
@@ -1024,6 +1258,9 @@ func (a *AppUI) buildBatchConvertBody(c *myui.Context, title string) {
 				})
 			})
 		}
+	}
+	myui.Scroll(c.Key("batch-options-scroll")).FillWidth().MaxHeight(max(winH-110, 120)).Clip().Children(func() {
+		myui.Column(c).FillWidth().Padding(18, 22, 14, 22).Gap(9).Children(buildOptions)
 	})
 
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
@@ -1037,8 +1274,12 @@ func (a *AppUI) buildBatchConvertBody(c *myui.Context, title string) {
 			}
 			return
 		}
-		start := studioDialogBtn(c, "batch-conv-start", tr.BatchConvertStartBtn, "", dialogBtnPrimary)
-		if running {
+		label := tr.BatchConvertStartBtn
+		if run != nil && run.finished.Load() {
+			label = fmt.Sprintf(tr.BatchRetryFmt, len(s.paths))
+		}
+		start := studioDialogBtn(c, "batch-conv-start", label, "", dialogBtnPrimary)
+		if running || len(s.paths) == 0 {
 			start.Opacity(0.45)
 		} else if start.Clicked() {
 			a.startBatchConvert()
@@ -1052,7 +1293,15 @@ func (a *AppUI) buildBatchTrashBody(c *myui.Context, title string) {
 	desc := fmt.Sprintf(tr.ConfirmDeleteDescFmt, fmt.Sprintf(tr.GallerySelectedFmt, len(s.paths)))
 	myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(6).Children(func() {
 		myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary)
+		a.batchScopeRow(c, true)
 		myui.Text(c, desc).FontSize(12).LineHeight(1.4).TextColor(ColorTextSecondary)
+		myui.Scroll(c.Key("batch-trash-files")).FillWidth().MaxHeight(120).Clip().Children(func() {
+			myui.Column(c).FillWidth().Children(func() {
+				for _, path := range s.paths {
+					myui.Text(c, filepath.Base(path)).FontSize(11).TextColor(ColorTextMuted).SingleLine().TruncateMiddle().Tooltip(path)
+				}
+			})
+		})
 	})
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 	myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
@@ -1061,7 +1310,7 @@ func (a *AppUI) buildBatchTrashBody(c *myui.Context, title string) {
 			a.closeBatchModal()
 			return
 		}
-		if studioDialogBtn(c, "batch-trash-ok", tr.GalleryBatchTrash, "Enter", dialogBtnDanger).Clicked() {
+		if studioDialogBtn(c, "batch-trash-ok", tr.GalleryBatchTrash, "Enter", dialogBtnDanger).Clicked() && len(s.paths) > 0 {
 			paths := s.paths
 			a.closeBatchModal()
 			a.trashBatchPaths(paths)

@@ -25,7 +25,7 @@ import (
 
 // Version and VersionTag identify the current aicsiy application release.
 const (
-	Version    = "1.4.0"
+	Version    = "1.5.0"
 	VersionTag = "v" + Version
 )
 
@@ -217,6 +217,7 @@ type State struct {
 	OnArchivePasswordRequired func(archivePath, entryPath string, wrongPassword bool)
 	OnArchiveOpenError        func(error)
 	OnArchiveReloaded         func()
+	OnArchiveOpened           func(*Playlist)
 	OnLanguageChanged         func(i18n.Lang)
 	archiveCancel             context.CancelFunc
 	openCancel                context.CancelFunc
@@ -252,6 +253,8 @@ type State struct {
 	pageDimsMu           sync.RWMutex
 	pageDims             map[string][2]int
 	pageDimsGen          atomic.Uint64
+	pageAnimated         map[string]bool
+	galleryScan          galleryScan
 	sensitiveClipMu      sync.Mutex
 	sensitiveClipActive  bool
 	sensitiveClipDigests map[[32]byte]struct{}
@@ -337,8 +340,10 @@ func (s *State) waitWhileBackgroundPaused(ctx context.Context) bool {
 }
 
 func (s *State) clearPageDims() {
+	s.StopGalleryScan()
 	s.pageDimsMu.Lock()
-	if len(s.pageDims) > 0 {
+	if len(s.pageDims) > 0 || len(s.pageAnimated) > 0 {
+		s.pageAnimated = nil
 		s.pageDims = nil
 		s.pageDimsGen.Add(1)
 	}
@@ -465,8 +470,14 @@ func (s *State) bindPlaylistHooks() {
 	if s == nil || s.Playlist == nil {
 		return
 	}
-	s.Playlist.DimsLookup = func(path string) (int, int, bool) {
-		return s.lookupPathDims(path)
+	s.StopGalleryScan()
+	s.Playlist.DimsLookup = s.lookupPathDims
+	s.Playlist.animationLookup = s.lookupAnimation
+	s.Playlist.invalidateInfo = func(path string) {
+		s.invalidateGalleryInfo(path)
+		if s.OnFileReloaded != nil {
+			s.OnFileReloaded(path)
+		}
 	}
 	s.Playlist.DimsGen = func() uint64 {
 		return s.pageDimsGen.Load()
@@ -501,11 +512,7 @@ func NewState(host WindowHost) *State {
 		return decoder.OpenRAWPreview(ctx, path)
 	}
 	s.Cache = cache.NewRingCache(2, workers, decoder.Decode, func(path string) {
-		if st, asset, _ := s.Cache.Get(path); st == cache.StateReady && asset != nil {
-			if sw, sh := asset.SourceDimensions(); sw > 0 && sh > 0 {
-				s.SetPageDims(path, sw, sh)
-			}
-		}
+		s.rememberCachedGalleryInfo(path)
 		if s.OnAssetReady != nil {
 			s.OnAssetReady(path)
 		}
@@ -513,12 +520,7 @@ func NewState(host WindowHost) *State {
 			s.Host.Update(func() {})
 		}
 	}, rawPreview)
-	s.Cache.SkipBackground = func(path string) bool {
-		if archive.IsVirtualPath(path) {
-			return false
-		}
-		return platform.IsCloudPlaceholder(path)
-	}
+	s.Cache.SkipBackground = skipCloudFile
 	s.Cache.PrimaryFitDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
 		if !decoder.IsRAWFastProxyCandidate(path) {
 			return nil, nil
@@ -813,6 +815,9 @@ func (s *State) scheduleDateTakenScan() {
 			if !s.waitWhileBackgroundPaused(ctx) || s.openGen.Load() != gen {
 				return
 			}
+			if skipCloudFile(p) {
+				continue
+			}
 			if ts, ok := ReadDateTakenUnix(ctx, p); ok {
 				batch[p] = ts
 			} else {
@@ -1095,7 +1100,9 @@ func (s *State) RefreshFolderAsync() {
 				return
 			}
 			changed, activeRemoved := s.Playlist.ApplySnapshot(fresh)
-			if s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc {
+			if cfg.SortMode != s.Settings.SortMode || cfg.SortDesc != s.Settings.SortDesc ||
+				s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc ||
+				(cfg.SortMode == SortByShuffle && cfg.ShuffleSeed != s.Playlist.ShuffleSeed()) {
 				s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 				changed = true
 			}
@@ -1129,6 +1136,10 @@ func (s *State) reconcileCompareSlotsAfterPlaylistChange() {
 }
 
 func (s *State) finishRefresh(changed, activeRemoved bool) bool {
+	s.StopGalleryScan()
+	if s.Playlist.SortMode() == SortByDateTaken {
+		s.scheduleDateTakenScan()
+	}
 	if !changed {
 		return false
 	}
@@ -1191,7 +1202,7 @@ func (s *State) ReloadCurrentFile() {
 		}
 	}
 	if cur != "" {
-		s.Cache.Invalidate(cur)
+		s.invalidateGalleryInfo(cur)
 	}
 	s.syncPrefetch()
 	s.syncWatcher()
@@ -1340,6 +1351,10 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 	s.pageDimsMu.Lock()
 	if s.pageDims != nil {
 		oldKey := platform.PathKey(cur)
+		if anim, ok := s.pageAnimated[oldKey]; ok {
+			delete(s.pageAnimated, oldKey)
+			s.pageAnimated[platform.PathKey(dst)] = anim
+		}
 		if d, ok := s.pageDims[oldKey]; ok {
 			delete(s.pageDims, oldKey)
 			s.pageDims[platform.PathKey(dst)] = d
@@ -1584,10 +1599,9 @@ func (s *State) finishArchiveOpen(abs string, next *Playlist, session *archive.S
 	s.clearPendingHydration()
 	s.clearCompareState()
 	sameArchive := platform.EqualPath(abs, s.Playlist.ArchivePath())
-	if !sameArchive {
-		s.clearPageDims()
-	}
+	s.clearPageDims()
 	if sameArchive {
+		next.SetFilterKind(s.Playlist.FilterKind())
 		current := s.Playlist.Current()
 		for index, path := range next.files {
 			if platform.EqualPath(path, current) {
@@ -1604,6 +1618,10 @@ func (s *State) finishArchiveOpen(abs string, next *Playlist, session *archive.S
 	s.closeActiveArchiveIfDifferent(abs)
 	archive.DefaultManager.Activate(session)
 	s.Playlist = next
+	s.bindPlaylistHooks()
+	if !sameArchive && s.OnArchiveOpened != nil {
+		s.OnArchiveOpened(next)
+	}
 	s.navDir = 1
 	s.SlideshowActive = false
 	s.SlideshowPaused = false
@@ -1830,6 +1848,7 @@ func (s *State) adoptOpenedPlaylist(scanned *Playlist) {
 		archive.CloseSession(previousArchive)
 	}
 	s.Playlist = scanned
+	s.bindPlaylistHooks()
 	if s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc {
 		s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	}
@@ -2549,6 +2568,7 @@ func (s *State) ExitAnnotate() {
 
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
 func (s *State) CloseImage() {
+	s.StopGalleryScan()
 	s.resetNavigation()
 	s.CancelArchiveOpen()
 	s.CancelPendingOpen()
@@ -2560,6 +2580,7 @@ func (s *State) CloseImage() {
 	s.clearCompareState()
 	s.pageDimsMu.Lock()
 	s.pageDims = nil
+	s.pageAnimated = nil
 	s.pageDimsGen.Add(1)
 	s.pageDimsMu.Unlock()
 	s.Cache.Clear()
@@ -2660,15 +2681,7 @@ func (s *State) RemovePathFromPlaylist(path string) {
 	if s.Watcher != nil {
 		s.Watcher.MarkDirSynced(2 * time.Second)
 	}
-	s.pageDimsMu.Lock()
-	if s.pageDims != nil {
-		key := platform.PathKey(path)
-		if _, ok := s.pageDims[key]; ok {
-			delete(s.pageDims, key)
-			s.pageDimsGen.Add(1)
-		}
-	}
-	s.pageDimsMu.Unlock()
+	s.invalidateGalleryInfo(path)
 	_, hasMore, activeRemoved := s.Playlist.RemovePath(path)
 	if !hasMore {
 		s.CloseImage()

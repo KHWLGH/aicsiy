@@ -679,7 +679,16 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		)
 	}
 
-	if _, ast, _ := a.activeAsset(); ast != nil && ast.AnimDecoder != nil {
+	if st.Playlist.IsArchive() && !st.Playlist.IsArchiveEncrypted() {
+		allCmds = append(allCmds, a.archiveCommands()...)
+	}
+	if cancel := a.w2b().play.cancelExport; cancel != nil {
+		allCmds = append(allCmds, paletteEntry{
+			id: "cmd-anim-export-cancel", title: tr.CancelFrameExport,
+			keywords: "animation export cancel 取消 导出 拆帧",
+			run:      func(_ *myui.Context) { cancel() },
+		})
+	} else if _, ast, _ := a.activeAsset(); ast != nil && ast.AnimDecoder != nil {
 		allCmds = append(allCmds,
 			paletteEntry{
 				id: "cmd-anim-speed", title: tr.AnimSpeedLabel,
@@ -812,6 +821,9 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 				name = it.Path
 			}
 			sub := tr.RecentHeading
+			if it.Reading != nil {
+				sub += fmt.Sprintf(" · %d/%d", it.Reading.Page, it.Reading.Total)
+			}
 			if it.IsDir {
 				sub = tr.RecentHeading + " · DIR"
 			}

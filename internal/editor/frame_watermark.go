@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"math"
 	"strings"
 
 	"aicsiy/internal/imgmeta"
+	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -164,6 +166,12 @@ func ApplyTextWatermark(src image.Image, opts WatermarkOptions) *image.NRGBA {
 	out := image.NewNRGBA(image.Rect(0, 0, w, h))
 	copy(out.Pix, base.Pix)
 
+	compositePremulOverNRGBA(out, watermarkOverlay(w, h, opts))
+	return out
+}
+
+func watermarkOverlay(w, h int, opts WatermarkOptions) *image.RGBA {
+	text := strings.TrimSpace(opts.Text)
 	minDim := float64(min(w, h))
 	scale := opts.Scale
 	if scale <= 0 {
@@ -231,8 +239,7 @@ func ApplyTextWatermark(src image.Image, opts WatermarkOptions) *image.NRGBA {
 			p.RichText(x, y, 0, sp)
 		})
 	}, w, h)
-	compositePremulOverNRGBA(out, tt.Image())
-	return out
+	return tt.Image()
 }
 
 // ApplyPhotoFrame renders a minimalist gallery white, obsidian darkroom, or polaroid EXIF frame around src.
@@ -250,6 +257,18 @@ func ApplyPhotoFrame(src image.Image, opts FrameOptions) *image.NRGBA {
 		return photo
 	}
 
+	out := photoFrameMat(pw, ph, opts)
+	draw.Draw(out, photoRect(out, pw, ph), photo, pb.Min, draw.Over)
+	return out
+}
+
+func photoRect(mat *image.NRGBA, w, h int) image.Rectangle {
+	pad := (mat.Rect.Dx() - w) / 2
+	return image.Rect(pad, pad, pad+w, pad+h)
+}
+
+// Keep the mat and caption separate from the original pixels.
+func photoFrameMat(pw, ph int, opts FrameOptions) *image.NRGBA {
 	minDim := float64(min(pw, ph))
 	borderRatio := opts.BorderRatio
 	if borderRatio <= 0 {
@@ -319,25 +338,6 @@ func ApplyPhotoFrame(src image.Image, opts FrameOptions) *image.NRGBA {
 	for y := pad - 1; y <= pad+ph; y++ {
 		setPx(pad-1, y, rimCol)
 		setPx(pad+pw, y, rimCol)
-	}
-
-	// Blit photo (flattening transparent pixels cleanly over the mat background).
-	for y := 0; y < ph; y++ {
-		srow := photo.Pix[y*photo.Stride : y*photo.Stride+pw*4]
-		drow := out.Pix[(pad+y)*out.Stride+pad*4 : (pad+y)*out.Stride+(pad+pw)*4]
-		for x := 0; x < pw; x++ {
-			o := x * 4
-			a := uint32(srow[o+3])
-			if a == 255 {
-				drow[o+0], drow[o+1], drow[o+2], drow[o+3] = srow[o+0], srow[o+1], srow[o+2], 255
-				continue
-			}
-			inv := 255 - a
-			drow[o+0] = uint8((uint32(srow[o+0])*a + uint32(bg.R)*inv + 127) / 255)
-			drow[o+1] = uint8((uint32(srow[o+1])*a + uint32(bg.G)*inv + 127) / 255)
-			drow[o+2] = uint8((uint32(srow[o+2])*a + uint32(bg.B)*inv + 127) / 255)
-			drow[o+3] = 255
-		}
 	}
 
 	if !hasCaption {
@@ -443,15 +443,89 @@ func ApplyFrameAndWatermark(src image.Image, frame FrameOptions, wm WatermarkOpt
 	if !hasWM && !hasFrame {
 		return src
 	}
+	if hasFrame && frame.ShowEXIF && len(exifBytes) > 0 {
+		PopulateFrameEXIF(&frame, exifBytes)
+	}
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	if w == 0 || h == 0 {
+		return src
+	}
+	switch photo := src.(type) {
+	case *radiance.Image:
+		if hasWM {
+			// Only the glyphs are rasterized to 8-bit. Blend in scene-linear light.
+			copyPhoto := radiance.New(w, h)
+			copyPhoto.Depth, copyPhoto.SDRSource = photo.Depth, photo.SDRSource
+			copy(copyPhoto.R, photo.R)
+			copy(copyPhoto.G, photo.G)
+			copy(copyPhoto.B, photo.B)
+			if photo.A == nil {
+				copyPhoto.A = nil
+			} else {
+				copy(copyPhoto.A, photo.A)
+			}
+			compositePremulOverRadiance(copyPhoto, watermarkOverlay(w, h, wm))
+			photo = copyPhoto
+		}
+		if !hasFrame {
+			return photo
+		}
+		return frameRadiance(photo, photoFrameMat(w, h, frame))
+	case *image.NRGBA64:
+		if hasWM {
+			dst := image.NewNRGBA64(image.Rect(0, 0, w, h))
+			draw.Draw(dst, dst.Rect, photo, photo.Rect.Min, draw.Src)
+			compositePremulOverNRGBA64(dst, watermarkOverlay(w, h, wm))
+			photo = dst
+		}
+		if !hasFrame {
+			return photo
+		}
+		mat := photoFrameMat(w, h, frame)
+		out := image.NewNRGBA64(mat.Rect)
+		draw.Draw(out, out.Rect, mat, mat.Rect.Min, draw.Src)
+		draw.Draw(out, photoRect(mat, w, h), photo, photo.Rect.Min, draw.Over)
+		return out
+	}
 	cur := src
 	if hasWM {
 		cur = ApplyTextWatermark(cur, wm)
 	}
 	if hasFrame {
-		if frame.ShowEXIF && len(exifBytes) > 0 {
-			PopulateFrameEXIF(&frame, exifBytes)
-		}
 		cur = ApplyPhotoFrame(cur, frame)
 	}
 	return cur
+}
+
+// Both layers are premultiplied. The opaque mat contributes only through transparent pixels.
+func frameRadiance(photo *radiance.Image, mat *image.NRGBA) *radiance.Image {
+	rect := photoRect(mat, photo.W, photo.H)
+	out := radiance.New(mat.Rect.Dx(), mat.Rect.Dy())
+	out.Depth, out.SDRSource = photo.Depth, photo.SDRSource
+	out.A = nil
+	var linear [256]float32
+	for i := range linear {
+		linear[i] = float32(radiance.Linear(float64(i) / 255))
+	}
+	parallelExportRows(out.W, out.H, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < out.W; x++ {
+				dst := y*out.W + x
+				matte := float32(1)
+				if image.Pt(x, y).In(rect) {
+					src := (y-rect.Min.Y)*photo.W + x - rect.Min.X
+					out.R[dst], out.G[dst], out.B[dst] = photo.R[src], photo.G[src], photo.B[src]
+					matte -= float32(photo.Alpha(src))
+					if matte == 0 {
+						continue
+					}
+				}
+				c := mat.NRGBAAt(x, y)
+				out.R[dst] += linear[c.R] * matte
+				out.G[dst] += linear[c.G] * matte
+				out.B[dst] += linear[c.B] * matte
+			}
+		}
+	})
+	return out
 }

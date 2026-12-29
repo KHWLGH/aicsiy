@@ -502,7 +502,9 @@ func (w *DirWatcher) captureBaseline() {
 		}
 	}
 	w.mu.Lock()
-	if w.dir == dir && w.activeFile == active && w.secondaryFile == secondary {
+	// A poll and a queued track event can both capture the same paths.
+	// Keep the first baseline so the next poll still sees intervening edits.
+	if !w.baselineReady && w.dir == dir && w.activeFile == active && w.secondaryFile == secondary {
 		w.dirModNano = dirMod
 		w.fileModNano = fMod
 		w.fileSize = fSz

@@ -68,6 +68,145 @@ func wave2bFileExists(path string) bool {
 	return err == nil
 }
 
+func waitGalleryResults(t *testing.T, st *app.State, query string) []app.FilterMatch {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pending, invalid := st.GalleryFilterStatus(query)
+		if invalid != "" || time.Now().After(deadline) {
+			t.Fatalf("filter %q: invalid=%q pending=%d", query, invalid, pending)
+		}
+		if pending == 0 {
+			return st.Playlist.Filter(query)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestGalleryFiltersAfterAsyncOpen(t *testing.T) {
+	dir := t.TempDir()
+	paths := make([]string, 50)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("pic_%02d.png", i))
+		writeTestPNG(t, paths[i], 120+i, 80, color.RGBA{A: 255})
+	}
+	_, st, view := newWave2BApp(t, "")
+	defer view.ReleaseResources()
+	defer st.CloseImage()
+	done := make(chan bool, 1)
+	onDone := func(ok bool) { done <- ok }
+	for _, n := range []int{50, 2} {
+		var started bool
+		if n == 50 {
+			started = st.OpenAsyncPath(dir, onDone)
+		} else {
+			started = st.OpenListAsyncPaths(paths[:n], onDone)
+		}
+		if !started {
+			t.Fatal("open did not start")
+		}
+		select {
+		case ok := <-done:
+			if !ok {
+				t.Fatal("open failed")
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("open timed out")
+		}
+		view.toggleGallery()
+		view.galleryQuery = "w>100"
+		if matches := waitGalleryResults(t, st, view.galleryQuery); len(matches) != n {
+			t.Fatalf("got %d/%d matches", len(matches), n)
+		}
+		view.openGalleryItem(n - 1)
+		view.toggleGallery()
+		if view.galleryQuery != "w>100" || view.gallerySelected != n-1 {
+			t.Fatalf("lost query or focus: %q %d", view.galleryQuery, view.gallerySelected)
+		}
+		for _, token := range []string{"type:typo", "w>oops", "ext:"} {
+			if _, invalid := st.GalleryFilterStatus(token); invalid != token || len(st.Playlist.Filter(token)) != 0 {
+				t.Fatalf("unreported invalid filter: %s", token)
+			}
+		}
+		view.toggleGallery()
+		st.CloseImage()
+	}
+	book := filepath.Join(t.TempDir(), "pages.zip")
+	writeRegressionArchive(t, book, "a.png", "b.png", "c.png", "d.png")
+	if err := st.OpenPath(book); err != nil {
+		t.Fatal(err)
+	}
+	if matches := waitGalleryResults(t, st, "w>100"); len(matches) != 2 {
+		t.Fatalf("archive dimensions: %v", matches)
+	}
+}
+
+func TestGalleryHiddenSelectionAndRenameChain(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for i := 1; i <= 3; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("pic_%02d.png", i))
+		writeTestPNG(t, p, 100+i, 45, color.RGBA{A: 255})
+		paths = append(paths, p)
+	}
+	_, st, view := newWave2BApp(t, paths[1])
+	defer view.ReleaseResources()
+	defer st.CloseImage()
+	view.toggleGallery()
+	view.gallerySelectAll(st.Playlist.Filter(""))
+	view.galleryQuery = "pic_03"
+	st.Settings.ConfirmDelete = false
+	s := &view.w2b().batch
+	for _, open := range []func([]string) bool{view.openBatchTrash, view.openBatchRename, view.openBatchConvert} {
+		if !open(view.gallerySelectionPaths()) || !view.batchModalOpen() || len(s.paths) != 1 || s.paths[0] != paths[2] || len(s.allPaths) != 3 {
+			t.Fatalf("unexpected scope: %v of %v", s.paths, s.allPaths)
+		}
+		view.closeBatchModal()
+	}
+	view.galleryQuery = ""
+	view.openBatchRename(view.gallerySelectionPaths())
+	s.renamePattern, s.renameStart = "pic_", "2"
+	if plan := view.previewRename(); len(plan) != 3 || batchRenameConflicts(plan) != 0 {
+		t.Fatalf("unexpected initial plan: %+v", plan)
+	}
+	last := filepath.Join(dir, "pic_04.png")
+	writeTestPNG(t, last, 42, 24, color.RGBA{A: 255})
+	if view.applyBatchRename() || !wave2bFileExists(paths[0]) {
+		t.Fatal("a file created after preview should block the rename")
+	}
+	if err := os.Remove(last); err != nil {
+		t.Fatal(err)
+	}
+	if !view.applyBatchRename() {
+		t.Fatal(s.renameErr)
+	}
+	if st.Playlist.Current() != paths[2] || len(view.gallerySelectionPaths()) != 3 || !view.galleryIsSelected(last) {
+		t.Fatalf("lost active or selected paths: %s %v", st.Playlist.Current(), view.gallerySelectionPaths())
+	}
+	if m := waitGalleryResults(t, st, "w=102"); len(m) != 1 || m[0].Path != paths[2] {
+		t.Fatalf("wrong dimensions after rename: %+v", m)
+	}
+}
+
+func TestGalleryDetectsAnimatedWebP(t *testing.T) {
+	dir := t.TempDir()
+	webp := filepath.Join(dir, "movie.webp")
+	if err := os.WriteFile(webp, readTestFile(t, "../../testdata/compat/11_animated_vp8x.webp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	single := filepath.Join(dir, "single.gif")
+	writeTestAnimGIF(t, single, 30, 20, []color.RGBA{{G: 100, A: 255}})
+	_, st, view := newWave2BApp(t, single)
+	defer view.ReleaseResources()
+	defer st.CloseImage()
+	if m := waitGalleryResults(t, st, "type:animated"); len(m) != 1 || m[0].Path != webp {
+		t.Fatalf("animated results: %+v", m)
+	}
+	if m := waitGalleryResults(t, st, "type:static"); len(m) != 1 || m[0].Path != single {
+		t.Fatalf("static results: %+v", m)
+	}
+}
+
 func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 	dir := t.TempDir()
 	p1 := filepath.Join(dir, "01_red.png")
@@ -106,11 +245,11 @@ func TestWave2BGalleryFilterSortSelectionDensity(t *testing.T) {
 		t.Fatalf("RAW filter not applied: kind=%v matches=%d", st.Playlist.FilterKind(), len(st.Playlist.Filter("")))
 	}
 	ui.setGalleryFilterKind(app.FilterAnimated)
-	if m := st.Playlist.Filter(""); len(m) != 1 || !strings.HasSuffix(m[0].Path, ".gif") {
+	if m := waitGalleryResults(t, st, ""); len(m) != 1 || !strings.HasSuffix(m[0].Path, ".gif") {
 		t.Fatalf("animated filter mismatch: %+v", m)
 	}
 	ui.setGalleryFilterKind(app.FilterStatic)
-	if m := st.Playlist.Filter(""); len(m) != 2 {
+	if m := waitGalleryResults(t, st, ""); len(m) != 2 {
 		t.Fatalf("static filter expected 2 PNGs, got %d", len(m))
 	}
 	ui.setGalleryFilterKind(app.FilterAll)

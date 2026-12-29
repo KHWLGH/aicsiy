@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"path/filepath"
 	"time"
@@ -515,7 +516,12 @@ func (a *AppUI) buildToolsSubmenu(c *myui.Context, menu myui.MenuParts) {
 		if ctxMenuItem(c, menu.Item(), iconQRCode, tr.MenuScanQR, "", false, false).Clicked() {
 			a.startQRScan(c)
 		}
-		if _, ast, _ := a.activeAsset(); ast != nil && ast.AnimDecoder != nil {
+		if cancel := a.w2b().play.cancelExport; cancel != nil {
+			ctxMenuSep(c)
+			if ctxMenuItem(c, menu.Item(), IconWinClose, tr.CancelFrameExport, "", false, false).Clicked() {
+				cancel()
+			}
+		} else if _, ast, _ := a.activeAsset(); ast != nil && ast.AnimDecoder != nil {
 			ctxMenuSep(c)
 			if ctxMenuItem(c, menu.Item(), IconSave, animExportCurrentFrameLabel(st.Lang), "", false, false).Clicked() {
 				a.exportCurrentAnimFrame()
@@ -588,7 +594,11 @@ func (a *AppUI) buildRecentSubmenu(c *myui.Context, menu myui.MenuParts) {
 			if label == "" || label == "." {
 				label = it.Path
 			}
-			row := ctxMenuItem(c, menu.Item(), ico, label, "", false, false)
+			progress := ""
+			if it.Reading != nil {
+				progress = fmt.Sprintf("%d/%d", it.Reading.Page, it.Reading.Total)
+			}
+			row := ctxMenuItem(c, menu.Item(), ico, label, progress, false, false)
 			row.Tooltip(it.Path)
 			if row.Clicked() {
 				if !a.State.HasImage() {

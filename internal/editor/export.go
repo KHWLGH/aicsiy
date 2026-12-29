@@ -3,6 +3,7 @@ package editor
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 
 	"github.com/gen2brain/gav1d/avif"
@@ -1052,7 +1054,7 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 			meta.ExtendedXMP = nil
 			meta.IPTC = nil
 		} else {
-			if opts.StripThumbnail && len(meta.EXIF) > 0 {
+			if (opts.StripThumbnail || needFrameOrWM) && len(meta.EXIF) > 0 {
 				// Scrub stale unedited IFD1 thumbnail so cropped/mosaicked exports never leak original imagery.
 				meta.EXIF = StripEXIFThumbnail(meta.EXIF)
 			}
@@ -2167,19 +2169,37 @@ func SaveCopyAtomic(srcPath, dstPath string, data []byte) (string, error) {
 	if dstPath == "" {
 		return "", fmt.Errorf("empty destination path")
 	}
+	absDst, err := filepath.Abs(dstPath)
+	if err != nil {
+		return "", err
+	}
 	absSrc, _ := filepath.Abs(srcPath)
-	absDst, _ := filepath.Abs(dstPath)
 	same := absSrc == absDst
-	if !same && strings.EqualFold(absSrc, absDst) {
-		src, srcErr := os.Stat(absSrc)
-		dst, dstErr := os.Stat(absDst)
-		same = srcErr == nil && dstErr == nil && os.SameFile(src, dst)
+	// Directory links can point two unrelated paths at the same original.
+	if !same && srcPath != "" {
+		if dst, err := os.Stat(absDst); err == nil {
+			src, err := os.Stat(absSrc)
+			same = err == nil && os.SameFile(src, dst)
+		}
 	}
 	if absSrc != "" && same {
-		dstPath = SuggestCopyPathWithFormat(absDst, "")
-		absDst = dstPath
+		candidate := SuggestCopyPathWithFormat(absSrc, "")
+		for {
+			err := SaveNewAtomic(context.Background(), candidate, data)
+			if err == nil {
+				return candidate, nil
+			}
+			if !os.IsExist(err) {
+				return "", err
+			}
+			next := SuggestCopyPathWithFormat(absSrc, "")
+			if candidate == next {
+				return "", err
+			}
+			candidate = next
+		}
 	}
-	if err := writeAtomic(absDst, data); err != nil {
+	if err := writeAtomic(absDst, data, nil, false); err != nil {
 		return "", err
 	}
 	return absDst, nil
@@ -2187,6 +2207,11 @@ func SaveCopyAtomic(srcPath, dstPath string, data []byte) (string, error) {
 
 // SaveOverwriteAtomic atomically replaces dstPath via a sibling temp file + sync + rename.
 func SaveOverwriteAtomic(dstPath string, data []byte) error {
+	return SaveOverwriteChecked(dstPath, data, nil)
+}
+
+// SaveOverwriteChecked revalidates the source after staging the bytes, before each replacement.
+func SaveOverwriteChecked(dstPath string, data []byte, check func() error) error {
 	if dstPath == "" {
 		return fmt.Errorf("empty destination path")
 	}
@@ -2194,10 +2219,15 @@ func SaveOverwriteAtomic(dstPath string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(absDst, data)
+	return writeAtomic(absDst, data, check, false)
 }
 
-func writeAtomic(absDst string, data []byte) error {
+// SaveNewAtomic commits a generated filename only if it is still free.
+func SaveNewAtomic(ctx context.Context, path string, data []byte) error {
+	return writeAtomic(path, data, ctx.Err, true)
+}
+
+func writeAtomic(absDst string, data []byte, check func() error, exclusive bool) error {
 	dir := filepath.Dir(absDst)
 	perm := os.FileMode(0o644)
 	if info, err := os.Stat(absDst); err == nil {
@@ -2225,8 +2255,24 @@ func writeAtomic(absDst string, data []byte) error {
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(tmpPath, perm)
 	}
+	if exclusive {
+		err := check()
+		if err == nil {
+			err = platform.MoveNewFile(tmpPath, absDst)
+		}
+		if err != nil {
+			_ = os.Remove(tmpPath)
+		}
+		return err
+	}
 	var renameErr error
 	for attempt := 0; attempt < 6; attempt++ {
+		if check != nil {
+			if err := check(); err != nil {
+				_ = os.Remove(tmpPath)
+				return err
+			}
+		}
 		if renameErr = os.Rename(tmpPath, absDst); renameErr == nil {
 			if runtime.GOOS == "windows" {
 				_ = os.Chmod(absDst, perm)
@@ -2304,12 +2350,12 @@ func SuggestCopyPathWithSuffix(srcPath, suffix, preferredExt string) string {
 	}
 
 	cand := filepath.Join(dir, stem+suffix+outExt)
-	if _, err := os.Stat(cand); os.IsNotExist(err) {
+	if _, err := os.Lstat(cand); os.IsNotExist(err) {
 		return cand
 	}
 	for n := 2; n < 1000; n++ {
 		cand = filepath.Join(dir, fmt.Sprintf("%s%s_%d%s", stem, suffix, n, outExt))
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
+		if _, err := os.Lstat(cand); os.IsNotExist(err) {
 			return cand
 		}
 	}

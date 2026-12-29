@@ -111,11 +111,15 @@ type AppUI struct {
 	ocrQR                OCRQRModalState
 	confirmStripMetaOpen   bool
 	confirmStripMetaPath   string
+	confirmStripVersion    editor.SourceVersion
 	confirmStripMetaSaving bool
 	exifEdit             exifEditModalState
 	exifExtraCache       map[string]editableEXIFValues
 	lastColorProfileGen  uint64
 	recentBatch          recentBatch
+	pageBookmarks        []string
+	bookSize, bookModified int64
+	draft                *draftSession
 	recentStorePath      string
 	histMu               sync.Mutex
 	histAsync            struct {
@@ -181,6 +185,8 @@ type AppUI struct {
 	scrubberDragging  bool
 	animHUD           AnimHUDState
 	galleryQuery      string
+	gallerySource     string
+	galleryList       *app.Playlist
 	gallerySelected   int
 	galleryPage       int
 	galleryScrollNeed bool
@@ -190,6 +196,9 @@ type AppUI struct {
 		valid       bool
 		startRow    int
 		endRow      int
+		firstVisible int
+		endVisible   int
+		filterGen    uint64
 		page        int
 		query       string
 		playlistGen uint64
@@ -728,6 +737,7 @@ func thumbnailMaxBytes(low, gallery, hidden bool) int64 {
 
 func (a *AppUI) syncThumbnailCapacity(hidden bool) {
 	if !a.State.GalleryOpen && a.galleryCancelKey.valid {
+		a.State.StopGalleryScan()
 		a.thumbStore.CancelOutside(nil)
 		a.galleryCancelKey.valid = false
 	}
@@ -749,6 +759,7 @@ func (a *AppUI) syncThumbnailCapacity(hidden bool) {
 }
 
 func (a *AppUI) onGalleryClosed() {
+	a.State.StopGalleryScan()
 	a.wantGalleryEnterTrim.Store(false)
 	a.wantGPUTrim.Store(true)
 }
@@ -832,9 +843,19 @@ func (a *AppUI) ReleaseResources() {
 		return
 	}
 	a.stopIdleMemorySettle()
+	if a.State != nil {
+		a.State.StopGalleryScan()
+	}
 	a.releasePresetThumbCaches()
 	a.releaseCustomPresetThumbCaches()
 	a.releaseEditExtra()
+	annotateExtraMap.Delete(a)
+	if value, ok := saveModalExtraMap.LoadAndDelete(a); ok {
+		sx := value.(*saveModalExtraState)
+		sx.estMu.Lock()
+		sx.estGen++
+		sx.estMu.Unlock()
+	}
 	a.releaseWave2BState()
 	a.clearHistAndParadeRefs()
 	a.clearPixelInspectorSource()
@@ -1314,6 +1335,7 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	state.OnExitQuickEdit = func() {
+		a.draft = nil
 		a.wakeChrome()
 		a.clearClipWarnings()
 		state.Viewport.Rotation90 = a.editRotation90
@@ -1387,6 +1409,10 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
+		a.draft = nil
+		if a.galleryList != state.Playlist {
+			a.galleryList = nil
+		}
 		a.armIdleMemorySettle()
 		a.scrubberDragging = false
 		a.animHUD.expanded = false
@@ -1453,6 +1479,7 @@ func NewAppUI(state *app.State) *AppUI {
 			prevHook(path)
 		}
 	}
+	state.OnArchiveOpened = a.resumeArchive
 	state.OnArchiveReloaded = func() {
 		a.archivePwdLastErr = ""
 		a.thumbStore.Clear()
@@ -1970,6 +1997,10 @@ func (a *AppUI) View(c *myui.Context) {
 	st := a.State
 	st.ApplyPendingHydration()
 	a.tickSlideshow(c)
+	if a.isEditingMode() && st.Settings.AutoDrafts {
+		a.prepareDraft()
+		defer a.tickDraft(c)
+	}
 
 	st.Cache.DrainEvicted()
 	if a.thumbStore != nil {
@@ -2378,7 +2409,9 @@ func (a *AppUI) View(c *myui.Context) {
 		if a.batchModalOpen() {
 			a.buildBatchModal(c)
 		}
-		if a.savePrompt != savePromptNone {
+		if a.draftOffered() {
+			a.buildDraftPrompt(c)
+		} else if a.savePrompt != savePromptNone {
 			a.buildSaveConfirmModal(c)
 		} else if len(a.pendingOpenPaths) > 0 {
 			a.buildOpenChoiceModal(c)
@@ -2515,7 +2548,7 @@ func (a *AppUI) View(c *myui.Context) {
 
 func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
 	st := a.State
-	if a.saveInFlight.Load() || a.recordingShortcut != "" {
+	if a.saveInFlight.Load() || a.recordingShortcut != "" || a.draftOffered() {
 		return
 	}
 

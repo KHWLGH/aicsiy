@@ -26,8 +26,8 @@ var errEXIFEditUnavailable = errors.New("exif edit writer unavailable")
 
 // updateEditableEXIFFn persists edited basic EXIF metadata (DateTimeOriginal, Description, Artist, Copyright)
 // atomically in place to path without re-encoding pixels.
-var updateEditableEXIFFn func(path, dateTime, desc, artist, copyright string) error = func(path, dateTime, desc, artist, copyright string) error {
-	return editor.UpdateEditableEXIF(path, editor.EditableEXIF{
+var updateEditableEXIFFn = func(version editor.SourceVersion, path, dateTime, desc, artist, copyright string) error {
+	return version.UpdateEditableEXIF(path, editor.EditableEXIF{
 		DateTimeOriginal: dateTime,
 		Description:      desc,
 		Artist:           artist,
@@ -45,7 +45,7 @@ var updateEditableEXIFCopyFn func(srcPath, dstPath, dateTime, desc, artist, copy
 	})
 }
 
-func defaultUpdateEditableEXIF(path, dateTime, desc, artist, copyright string) error {
+func defaultUpdateEditableEXIF(version editor.SourceVersion, path, dateTime, desc, artist, copyright string) error {
 	return errEXIFEditUnavailable
 }
 
@@ -59,6 +59,8 @@ type editableEXIFValues struct {
 type exifEditModalState struct {
 	open       bool
 	targetPath string
+	version    editor.SourceVersion
+	original   editableEXIFValues
 	dateTime   string
 	desc       string
 	artist     string
@@ -172,6 +174,11 @@ func (a *AppUI) openEXIFEditModal(target string) bool {
 		a.pushToast(fmt.Sprintf(tr.ExifEditUnsupportedFmt, extDisplayLabel(filepath.Ext(target))))
 		return false
 	}
+	version, err := editor.ReadSourceVersion(target)
+	if err != nil {
+		a.pushToastError(tr.ToastExifSaveFailed + err.Error())
+		return false
+	}
 	vals := readEditableEXIFFromFile(target)
 	if cached, ok := a.exifExtraForPath(target); ok {
 		if vals.DateTimeOriginal == "" {
@@ -191,6 +198,8 @@ func (a *AppUI) openEXIFEditModal(target string) bool {
 	a.exifEdit = exifEditModalState{
 		open:       true,
 		targetPath: target,
+		version:    version,
+		original:   vals,
 		dateTime:   vals.DateTimeOriginal,
 		desc:       vals.Description,
 		artist:     vals.Artist,
@@ -276,6 +285,12 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 			a.toastError(c, reason)
 			return
 		}
+		version := s.version
+		if !version.Matches(target) {
+			s.errMsg = tr.SaveSourceChanged
+			a.pushToastError(s.errMsg)
+			return
+		}
 		fn := updateEditableEXIFFn
 		if fn == nil {
 			s.errMsg = tr.ExifEditUnavailable
@@ -286,7 +301,7 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 			st.Watcher.SuppressPath(target, 2*time.Second)
 		}
 		if (a.shellExtras() == nil && !a.asyncOffloadForce) || host == nil {
-			err := fn(target, dt, desc, artist, copyright)
+			err := fn(version, target, dt, desc, artist, copyright)
 			finishUI(c, target, true, err)
 			return
 		}
@@ -295,7 +310,7 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 		a.saveWG.Add(1)
 		go func() {
 			defer a.saveWG.Done()
-			err := fn(target, dt, desc, artist, copyright)
+			err := fn(version, target, dt, desc, artist, copyright)
 			host.Update(func() {
 				finishUI(nil, target, true, err)
 			})

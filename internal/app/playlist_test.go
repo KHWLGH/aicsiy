@@ -19,6 +19,146 @@ import (
 	"aicsiy/internal/platform"
 )
 
+func TestRefreshKeepsResolvedDatesAndExplicitOrder(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "a.png"), filepath.Join(dir, "b.png")
+	base := time.Unix(1_700_000_000, 0)
+	for i, path := range []string{first, second} {
+		writeTestPNG(t, path, 20, 20, color.RGBA{A: 255})
+		stamp := base.Add(time.Duration(i) * time.Hour)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pl := NewPlaylist()
+	if _, err := pl.Open(first); err != nil {
+		t.Fatal(err)
+	}
+	pl.SetSort(SortByDateTaken, false)
+	pl.ApplyDateTaken(map[string]int64{first: 2, second: 1})
+	for _, desc := range []bool{false, true} {
+		pl.SetSort(SortByDateTaken, desc)
+		for range 2 {
+			pl.Refresh()
+			if (pl.At(0) == first) != desc || pl.Current() != first || len(pl.PendingDateTakenPaths()) != 0 {
+				t.Fatalf("lost date order on refresh: desc=%v files=%v current=%s", desc, pl.files, pl.Current())
+			}
+		}
+	}
+	pl.OpenList([]string{first, second})
+	pl.SetSort(SortByModTime, false)
+	pl.Jump(pl.IndexOf(first))
+	writeTestPNG(t, filepath.Join(dir, "other.png"), 20, 20, color.RGBA{A: 255})
+	later := base.Add(2 * time.Hour)
+	if err := os.Chtimes(first, later, later); err != nil {
+		t.Fatal(err)
+	}
+	pl.Refresh()
+	if pl.Len() != 2 || pl.At(0) != second || pl.Current() != first {
+		t.Fatalf("explicit refresh: files=%v current=%s", pl.files, pl.Current())
+	}
+}
+
+// Regression for #6 and the cache reuse and replacement cases from PR #9.
+func TestGalleryWebPAfterPrefetchReopenAndReplacement(t *testing.T) {
+	dir := t.TempDir()
+	still := filepath.Join(dir, "a.webp")
+	movie := filepath.Join(dir, "b.webp")
+	writeSample := func(path, sample string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", sample))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSample(still, "16_alpha_transparent.webp")
+	writeSample(movie, "11_animated_vp8x.webp")
+
+	updates := make(chan func(), 16)
+	ready := make(chan string, 16)
+	st := NewState(&asyncQueueHost{enqueue: func(fn func()) { updates <- fn }})
+	defer st.CloseImage()
+	st.Settings.ShowFilmstrip = false
+	st.OnAssetReady = func(path string) { ready <- path }
+	waitFor := func(paths ...string) {
+		t.Helper()
+		pending := make(map[string]bool, len(paths))
+		for _, path := range paths {
+			pending[path] = true
+		}
+		timeout := time.After(5 * time.Second)
+		for len(pending) > 0 {
+			select {
+			case fn := <-updates:
+				fn()
+			case got := <-ready:
+				delete(pending, got)
+			case <-timeout:
+				t.Fatalf("timed out decoding %v", pending)
+			}
+		}
+	}
+	check := func(wantAnimated int) {
+		t.Helper()
+		p := st.Playlist
+		p.SetFilterKind(FilterAnimated)
+		if matches := p.Filter(""); len(matches) != wantAnimated || (wantAnimated == 1 && matches[0].Path != movie) {
+			t.Fatalf("animated filter returned %+v, want %d", matches, wantAnimated)
+		}
+		for query, want := range map[string]int{"type:animated": wantAnimated, "type:static": 2 - wantAnimated} {
+			if got := len(p.FilterWithKind(query, FilterAll)); got != want {
+				t.Fatalf("%s returned %d, want %d", query, got, want)
+			}
+		}
+	}
+	if err := st.OpenPath(still); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(still, movie)
+	status, cached, err := st.Cache.Get(movie)
+	if status != cache.StateReady || err != nil || cached == nil || cached.Format != decoder.FormatWebPAnimated {
+		t.Fatalf("expected a prefetched animated WebP, got %v, %v", status, err)
+	}
+	check(1)
+	done := false
+	if !st.OpenAsyncPath(movie, func(ok bool) { done = ok }) {
+		t.Fatal("reopen did not start")
+	}
+	timeout := time.After(5 * time.Second)
+	for !done {
+		select {
+		case fn := <-updates:
+			fn()
+		case <-timeout:
+			t.Fatal("reopen did not complete")
+		}
+	}
+	if _, reopened, _ := st.Cache.Get(movie); reopened != cached {
+		t.Fatal("expected to reuse the prefetched image")
+	}
+	check(1)
+	writeSample(movie, "16_alpha_transparent.webp")
+	st.ReloadCurrentFile()
+	waitFor(movie)
+	check(0)
+
+	// A refresh must also invalidate a replaced neighbor when the order is unchanged.
+	if !st.JumpTo(st.Playlist.IndexOf(still)) {
+		t.Fatal("could not select the still image")
+	}
+	writeSample(movie, "11_animated_vp8x.webp")
+	stamp := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(movie, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	st.RefreshFolder()
+	waitFor(movie)
+	check(1)
+}
+
 func TestNaturalLess(t *testing.T) {
 	cases := []struct {
 		a, b string

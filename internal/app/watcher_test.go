@@ -78,6 +78,30 @@ func TestDirWatcherZeroHandleLockAndEvents(t *testing.T) {
 	}
 }
 
+func TestDirWatcherLateTrackKeepsSecondaryEdit(t *testing.T) {
+	dir := t.TempDir()
+	second := filepath.Join(dir, "b.png")
+	if err := os.WriteFile(second, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var reloaded string
+	w := &DirWatcher{
+		dir:           dir,
+		secondaryFile: second,
+		onFileEdited:  func(path string) { reloaded = path },
+	}
+	// A poll can initialize the baseline before a queued track event runs.
+	w.pollOnce()
+	if err := os.WriteFile(second, []byte("edited externally"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.captureBaseline()
+	w.pollOnce()
+	if reloaded != second {
+		t.Fatalf("late track lost secondary edit: got %q, want %q", reloaded, second)
+	}
+}
+
 func TestDirWatcherRecoversFromZeroBaselineMod(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "late.png")
