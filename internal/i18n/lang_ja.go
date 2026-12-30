@@ -634,7 +634,7 @@ var jaStrings = Strings{
 	BatchFirstOnly:                 "アニメ・複数ページは先頭のみ書き出す",
 	BatchSkipSequences:             "アニメ・複数ページをスキップしました",
 	BatchRetryFmt:                  "残り %d 件を再試行",
-	BatchResultFmt:                 "保存 %d 件 · 失敗 %d 件 · 未完了 %d 件",
+	BatchResultFmt:                 "保存 %d 件 · スキップ %d 件 · 失敗 %d 件 · 未完了 %d 件",
 	BatchNotStarted:                "未開始",
 	BatchCanceled:                  "キャンセル済み",
 	FilePreset:                     "カラー設定",

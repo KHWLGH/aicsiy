@@ -634,7 +634,7 @@ var enStrings = Strings{
 	BatchFirstOnly:                 "Export only the first frame or page of sequences",
 	BatchSkipSequences:             "Skipped animation or multi-page image",
 	BatchRetryFmt:                  "Retry %d remaining",
-	BatchResultFmt:                 "%d saved · %d failed · %d unfinished",
+	BatchResultFmt:                 "%d saved · %d skipped · %d failed · %d unfinished",
 	BatchNotStarted:                "Not started",
 	BatchCanceled:                  "Canceled",
 	FilePreset:                     "Color preset",

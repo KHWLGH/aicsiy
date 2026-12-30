@@ -45,8 +45,34 @@ type draftSession struct {
 	// Serialize background writes with explicit save, discard and undo to clean.
 	mu       sync.Mutex
 	revision atomic.Uint64
+	failed   atomic.Uint64
 	stored   bool
 	version  editor.SourceVersion
+}
+
+func draftPath(settings, source string) string {
+	key := sha256.Sum256([]byte(platform.PathKey(source)))
+	return filepath.Join(filepath.Dir(settings), "drafts", fmt.Sprintf("%x.json", key))
+}
+
+func readDraft(path, source string) (*editDraft, editor.SourceVersion, error) {
+	version, err := editor.ReadSourceVersion(path)
+	if os.IsNotExist(err) {
+		return nil, version, nil
+	}
+	if err != nil {
+		return nil, version, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, version, err
+	}
+	var saved editDraft
+	if json.Unmarshal(raw, &saved) != nil || saved.Version != 1 ||
+		!platform.EqualPath(saved.Source, source) || !version.Matches(path) {
+		return nil, version, fmt.Errorf("invalid or changed draft: %s", filepath.Base(path))
+	}
+	return &saved, version, nil
 }
 
 func (a *AppUI) prepareDraft() {
@@ -60,26 +86,115 @@ func (a *AppUI) prepareDraft() {
 	if status != cache.StateReady || asset == nil || asset.AnimDecoder != nil || asset.PageCount > 1 {
 		return
 	}
-	key := sha256.Sum256([]byte(platform.PathKey(path)))
 	d := &draftSession{
-		path:   filepath.Join(filepath.Dir(st.SettingsPath), "drafts", fmt.Sprintf("%x.json", key)),
+		path:   draftPath(st.SettingsPath, path),
 		source: path, size: asset.FileSize, modified: asset.SourceModified.UnixNano(),
 	}
 	a.draft = d
-	version, err := editor.ReadSourceVersion(d.path)
-	if os.IsNotExist(err) {
-		return
-	}
-	var saved editDraft
-	raw, readErr := os.ReadFile(d.path)
-	if err != nil || readErr != nil || json.Unmarshal(raw, &saved) != nil ||
-		saved.Version != 1 || !platform.EqualPath(saved.Source, path) || !version.Matches(d.path) {
+	saved, version, err := readDraft(d.path, path)
+	if err != nil {
 		a.pushToastError(a.tr().ToastSaveFailed + filepath.Base(d.path))
 		d.path = ""
 		return
 	}
-	d.stored, d.version = true, version
-	d.offer = &saved
+	d.stored, d.version, d.offer = saved != nil, version, saved
+}
+
+func (a *AppUI) renameDrafts(mapping map[string]string) error {
+	settings := a.State.SettingsPath
+	if settings == "" {
+		return nil
+	}
+	d := a.draft
+	if d == nil || mapping[platform.PathKey(d.source)] == "" {
+		return moveDraftFiles(settings, mapping)
+	}
+
+	// A queued autosave uses d.last. Redirect it under the same lock as write.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	dst := mapping[platform.PathKey(d.source)]
+	d.source = dst
+	if d.last != nil {
+		d.last.Source = dst
+	}
+	if d.offer != nil {
+		d.offer.Source = dst
+	}
+	var err error
+	if d.stored && !d.version.Matches(d.path) {
+		err = fmt.Errorf("draft changed in another window")
+	} else {
+		err = moveDraftFiles(settings, mapping)
+	}
+	if err == nil && d.path != "" {
+		d.path = draftPath(settings, dst)
+		if d.stored {
+			d.version, err = editor.ReadSourceVersion(d.path)
+		}
+	}
+	if err != nil {
+		d.revision.Add(1)
+		d.path, d.stored = "", false
+	}
+	return err
+}
+
+// Stage all rewritten drafts before moving any of them. The same exclusive
+// moves and rollback as batch rename handle overlapping names and swaps.
+func moveDraftFiles(settings string, mapping map[string]string) error {
+	dir := filepath.Join(filepath.Dir(settings), "drafts")
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	var plan []batchRenameItem
+	var staging string
+	versions := make(map[string]editor.SourceVersion)
+	for src, dst := range mapping {
+		oldPath := draftPath(settings, src)
+		saved, version, err := readDraft(oldPath, src)
+		if err != nil {
+			return err
+		}
+		if saved == nil {
+			continue
+		}
+		if staging == "" {
+			staging, err = os.MkdirTemp(dir, ".rename-*")
+			if err != nil {
+				return err
+			}
+			defer os.Remove(staging)
+		}
+		saved.Source = dst
+		raw, err := json.Marshal(saved)
+		if err != nil {
+			return err
+		}
+		backup := filepath.Join(staging, filepath.Base(oldPath))
+		staged := backup + ".new"
+		if err := editor.SaveNewAtomic(context.Background(), staged, raw); err != nil {
+			return err
+		}
+		defer os.Remove(staged)
+		versions[oldPath] = version
+		plan = append(plan, batchRenameItem{Src: oldPath, Dst: backup},
+			batchRenameItem{Src: staged, Dst: draftPath(settings, dst)})
+	}
+	for path, version := range versions {
+		if !version.Matches(path) {
+			return fmt.Errorf("draft changed in another window")
+		}
+	}
+	if _, err := executeBatchRename(plan); err != nil {
+		return err
+	}
+	for path := range versions {
+		if err := os.Remove(filepath.Join(staging, filepath.Base(path))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *AppUI) draftOffered() bool {
@@ -137,9 +252,14 @@ func (a *AppUI) snapshotDraft() *editDraft {
 	}
 }
 
-func (d *draftSession) write(revision uint64, payload *editDraft) error {
+func (d *draftSession) write(revision uint64, payload *editDraft) (err error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	defer func() {
+		if err != nil {
+			d.failed.Store(revision)
+		}
+		d.mu.Unlock()
+	}()
 	if d.revision.Load() != revision {
 		return nil
 	}
@@ -203,7 +323,10 @@ func (a *AppUI) tickDraft(c *myui.Context) {
 		return
 	}
 	pending := a.annotateUI.EditingText || a.hasPendingCrop()
-	if d.last != nil && !pending && a.currentMatchesSnapshot(d.last.snapshot()) {
+	// A failed write must not suppress the next attempt for the same edits.
+	failed := d.failed.Load()
+	retry := failed != 0 && failed == d.revision.Load()
+	if !retry && d.last != nil && !pending && a.currentMatchesSnapshot(d.last.snapshot()) {
 		return
 	}
 	now := c.Now()
@@ -212,7 +335,7 @@ func (a *AppUI) tickDraft(c *myui.Context) {
 		return
 	}
 	payload := a.snapshotDraft()
-	if d.last != nil && pending && a.snapshotsEqual(d.last.snapshot(), payload.snapshot()) {
+	if !retry && d.last != nil && pending && a.snapshotsEqual(d.last.snapshot(), payload.snapshot()) {
 		return
 	}
 	d.next = now.Add(800 * time.Millisecond)
@@ -222,8 +345,12 @@ func (a *AppUI) tickDraft(c *myui.Context) {
 	a.saveWG.Add(1)
 	go func() {
 		defer a.saveWG.Done()
-		if err := d.write(revision, payload); err != nil {
-			a.pushToastError(message + err.Error())
+		if err := d.write(revision, payload); err != nil && d.revision.Load() == revision {
+			if !retry {
+				a.pushToastError(message + err.Error())
+			} else if a.State.Host != nil {
+				a.State.Host.Update(func() {})
+			}
 		}
 	}()
 }

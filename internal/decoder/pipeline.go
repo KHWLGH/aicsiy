@@ -83,60 +83,50 @@ func checkDecodeDimensions(cfg image.Config) error {
 
 // Decode loads and decodes an image file at path into an Asset ready for GPU display.
 // It is safe to call from background goroutines.
-func Decode(ctx context.Context, path string) (decoded *Asset, decodeErr error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func Decode(ctx context.Context, path string) (*Asset, error) {
+	return DecodeForDisplay(ctx, path, 0)
+}
+
+// Stat the handle that supplies the pixels. On Windows, os.Stat(path) can
+// resolve the file ID lazily, after the path has already been replaced.
+func openImageSource(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
 	}
-	var (
-		data     []byte
-		fileSize int64
-		err      error
-	)
-	if archive.IsVirtualPath(path) {
-		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
-		if err != nil {
-			return nil, err
-		}
-		fileSize = int64(len(data))
-	} else {
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			return nil, statErr
-		}
-		defer func() {
-			if decoded != nil {
-				decoded.SourceModified = info.ModTime()
-			}
-		}()
-
-		// Fast-path Camera RAW files via seekable stream so 40-100MB sensor payloads are never read into RAM.
-		if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {
-			if f, openErr := os.Open(path); openErr == nil {
-				var head [32]byte
-				n, _ := io.ReadFull(f, head[:])
-				_ = f.Close()
-				if n > 0 && Sniff(head[:n], path) == FormatRAW {
-					return decodeRAWFile(ctx, path, info.Size())
-				}
-			}
-		}
-
-		if info.Size() > maxDecodeFileBytes {
-			return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
-		}
-
-		data, err = os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		fileSize = info.Size()
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if info.Size() < 0 {
+		f.Close()
+		return nil, nil, fmt.Errorf("invalid image file size: %d", info.Size())
 	}
+	return f, info, nil
+}
 
-	format := Sniff(data, path)
-	return decodeBytes(ctx, path, format, data, fileSize)
+// RAW decoders read the sensor data directly from disk.
+func readDisplaySource(ctx context.Context, path string) ([]byte, os.FileInfo, error) {
+	f, info, err := openImageSource(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	var prefix []byte
+	if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {
+		var head [32]byte
+		n, _ := io.ReadFull(f, head[:])
+		prefix = head[:n]
+		if n > 0 && Sniff(prefix, path) == FormatRAW {
+			return nil, info, nil
+		}
+	}
+	if info.Size() > maxDecodeFileBytes {
+		return nil, nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
+	}
+	data, err := readImageWithPrefix(ctx, f, info.Size(), prefix)
+	return data, info, err
 }
 
 func decodeBytes(ctx context.Context, path string, format Format, data []byte, fileSize int64) (*Asset, error) {
@@ -188,72 +178,53 @@ func decodeBytes(ctx context.Context, path string, format Format, data []byte, f
 // otherwise it falls straight through to full-resolution decode on the already-read byte buffer
 // without re-reading disk or re-probing WIC.
 func DecodeForDisplay(ctx context.Context, path string, maxSide int) (decoded *Asset, decodeErr error) {
-	if maxSide <= 0 {
-		return Decode(ctx, path)
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	var (
-		data     []byte
-		fileSize int64
-		modTime  time.Time
-		err      error
+		data    []byte
+		modTime time.Time
+		err     error
 	)
 	if archive.IsVirtualPath(path) {
 		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
 		if err != nil {
 			return nil, err
 		}
-		fileSize = int64(len(data))
 	} else {
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			return nil, statErr
-		}
-		modTime = info.ModTime()
-		defer func() {
-			if decoded != nil && decoded.SourceModified.IsZero() {
-				decoded.SourceModified = modTime
-			}
-		}()
-
-		// Fast-path Camera RAW files via seekable stream so 40-100MB sensor payloads are never read into RAM.
-		if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {
-			if f, openErr := os.Open(path); openErr == nil {
-				var head [32]byte
-				n, _ := io.ReadFull(f, head[:])
-				_ = f.Close()
-				if n > 0 && Sniff(head[:n], path) == FormatRAW {
-					if IsRAWFastProxyCandidate(path) {
-						if proxy, perr := decodeRAWFitProxy(ctx, path, info, false); perr != nil || proxy != nil {
-							return proxy, perr
-						}
-					}
-					return decodeRAWFile(ctx, path, info.Size())
-				}
-			}
-		}
-
-		if info.Size() > maxDecodeFileBytes {
-			return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
-		}
-		data, err = os.ReadFile(path)
+		var info os.FileInfo
+		data, info, err = readDisplaySource(ctx, path)
 		if err != nil {
 			return nil, err
 		}
-		fileSize = info.Size()
+		modTime = info.ModTime()
+		defer func() {
+			if decoded != nil {
+				decoded.SourceInfo = info
+				decoded.SourceModified = modTime
+			}
+		}()
+		if data == nil {
+			if maxSide > 0 && IsRAWFastProxyCandidate(path) {
+				if proxy, perr := decodeRAWFitProxy(ctx, path, info, false); perr != nil || proxy != nil {
+					return proxy, perr
+				}
+			}
+			return decodeRAWFile(ctx, path, info.Size())
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
 	format := Sniff(data, path)
-	if proxy, perr := decodeFitProxyBytes(ctx, path, format, data, fileSize, modTime, maxSide, false); perr != nil || proxy != nil {
-		return proxy, perr
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	fileSize := int64(len(data))
+	if maxSide > 0 {
+		if proxy, perr := decodeFitProxyBytes(ctx, path, format, data, fileSize, modTime, maxSide, false); perr != nil || proxy != nil {
+			return proxy, perr
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return decodeBytes(ctx, path, format, data, fileSize)
 }
@@ -317,68 +288,69 @@ func decodeFitProxy(ctx context.Context, path string, maxSide int, prefetch bool
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var (
-		data     []byte
-		cfg      image.Config
-		cfgOK    bool
-		fileSize int64
-		modTime  time.Time
-		err      error
-	)
 	if archive.IsVirtualPath(path) {
 		if prefetch {
 			// Extracting a single neighbor can require expanding a solid archive.
 			return nil, nil
 		}
-		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
+		data, err := archive.ReadEntry(ctx, path, maxDecodeFileBytes)
 		if err != nil {
 			return nil, err
 		}
-		fileSize = int64(len(data))
-	} else {
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			return nil, statErr
-		}
-		modTime = info.ModTime()
-		if isRAWCandidateExt(path) {
-			if IsRAWFastProxyCandidate(path) {
-				return decodeRAWFitProxy(ctx, path, info, prefetch)
-			}
-			return nil, nil
-		}
-		fileSize = info.Size()
-		if fileSize <= 0 || fileSize > maxDecodeFileBytes || (prefetch && fileSize > maxPrefetchFileBytes) {
-			return nil, nil
-		}
-		data, cfg, cfgOK, err = readFitProxyFileWithConfig(ctx, path, fileSize, maxSide, prefetch)
-		if err != nil || data == nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		return decodeFitProxyBytes(ctx, path, Sniff(data, path), data, int64(len(data)), time.Time{}, maxSide, false)
+	}
+	f, info, err := openImageSource(path)
+	if err != nil {
+		return nil, err
+	}
+	if isRAWCandidateExt(path) {
+		f.Close()
+		if IsRAWFastProxyCandidate(path) {
+			return decodeRAWFitProxy(ctx, path, info, prefetch)
+		}
+		return nil, nil
+	}
+	size := info.Size()
+	if size <= 0 || size > maxDecodeFileBytes || (prefetch && size > maxPrefetchFileBytes) {
+		f.Close()
+		return nil, nil
+	}
+	data, cfg, cfgOK, err := readFitProxyFileWithConfig(ctx, f, size, maxSide, prefetch)
+	f.Close()
+	if err != nil || data == nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return decodeFitProxyBytesWithConfig(ctx, path, Sniff(data, path), data, fileSize, modTime, maxSide, prefetch, cfg, cfgOK)
+	asset, err := decodeFitProxyBytesWithConfig(ctx, path, Sniff(data, path), data, size, info.ModTime(), maxSide, prefetch, cfg, cfgOK)
+	if asset != nil {
+		asset.SourceInfo = info
+		asset.SourceModified = info.ModTime()
+	}
+	return asset, err
 }
 
 func readFitProxyFile(ctx context.Context, path string, size int64, maxSide int, prefetch bool) ([]byte, error) {
-	data, _, _, err := readFitProxyFileWithConfig(ctx, path, size, maxSide, prefetch)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, _, _, err := readFitProxyFileWithConfig(ctx, f, size, maxSide, prefetch)
 	return data, err
 }
 
-func readFitProxyFileWithConfig(ctx context.Context, path string, size int64, maxSide int, prefetch bool) ([]byte, image.Config, bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, image.Config{}, false, err
-	}
-	defer f.Close()
+func readFitProxyFileWithConfig(ctx context.Context, f *os.File, size int64, maxSide int, prefetch bool) ([]byte, image.Config, bool, error) {
 	var head [128]byte
 	n, err := io.ReadFull(f, head[:min(size, int64(len(head)))])
 	if err != nil {
 		return nil, image.Config{}, false, err
 	}
-	format := Sniff(head[:n], path)
+	format := Sniff(head[:n], f.Name())
 	switch format {
 	case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
 		if prefetch {

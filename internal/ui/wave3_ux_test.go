@@ -433,7 +433,7 @@ func TestWave3EXIFEditModalHookFallbackAndCacheRefresh(t *testing.T) {
 			prevReload(p)
 		}
 	}
-	updateEditableEXIFCopyFn = func(srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) {
+	updateEditableEXIFCopyFn = func(_ editor.SourceVersion, srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) {
 		copySrc, copyDst, copyDT, copyDesc, copyArtist, copyCopy = srcPath, dstPath, dateTime, desc, artist, copyright
 		return dstPath, nil
 	}

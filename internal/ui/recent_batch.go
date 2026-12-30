@@ -51,6 +51,10 @@ func (a *AppUI) recents() *recentBatch {
 }
 
 func (a *AppUI) recordRecentAsync(target string) {
+	a.recordRecent(target, "")
+}
+
+func (a *AppUI) recordRecent(target, editedBookmark string) {
 	b := a.recents()
 	var progress *platform.ReadingProgress
 	if book, entry, ok := archive.SplitVirtualPath(target); ok && a.State != nil {
@@ -68,7 +72,17 @@ func (a *AppUI) recordRecentAsync(target string) {
 	}
 	b.mu.Lock()
 	// Promote in memory even if the writer is blocked or the store is offline.
-	i := slices.IndexFunc(b.pending, func(it platform.RecentItem) bool { return it.Path == target })
+	i := slices.IndexFunc(b.pending, func(it platform.RecentItem) bool { return platform.EqualPath(it.Path, target) })
+	now := time.Now()
+	if progress != nil {
+		progress.UpdatedAt = now.UnixNano()
+		if i >= 0 && b.pending[i].Reading != nil {
+			progress.EditedBookmarks = b.pending[i].Reading.EditedBookmarks
+		}
+		if editedBookmark != "" && !slices.Contains(progress.EditedBookmarks, editedBookmark) {
+			progress.EditedBookmarks = append(slices.Clone(progress.EditedBookmarks), editedBookmark)
+		}
+	}
 	if i < 0 {
 		if len(b.pending) < recentBatchLimit {
 			b.pending = append(b.pending, platform.RecentItem{})
@@ -76,7 +90,6 @@ func (a *AppUI) recordRecentAsync(target string) {
 		i = len(b.pending) - 1
 	}
 	copy(b.pending[1:], b.pending[:i])
-	now := time.Now()
 	b.pending[0] = platform.RecentItem{Path: target, OpenedAt: now.Unix(), Reading: progress}
 	b.revision++
 	if !b.async {

@@ -634,7 +634,7 @@ var zhTWStrings = Strings{
 	BatchFirstOnly:                 "動圖或多頁圖片僅匯出第一幀或第一頁",
 	BatchSkipSequences:             "已略過動圖或多頁圖片",
 	BatchRetryFmt:                  "重試剩餘 %d 項",
-	BatchResultFmt:                 "已寫入 %d 項 · 失敗 %d 項 · 未完成 %d 項",
+	BatchResultFmt:                 "已寫入 %d 項 · 略過 %d 項 · 失敗 %d 項 · 未完成 %d 項",
 	BatchNotStarted:                "未開始",
 	BatchCanceled:                  "已取消",
 	FilePreset:                     "調色預設",

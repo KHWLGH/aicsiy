@@ -493,24 +493,16 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 
 type imageExport struct {
 	editSnapshot
-	source   string
-	hdr      bool
-	size     int64
-	modified time.Time
-	page     int
-	frame    image.Image
-	options  editor.ExportOptions
+	source  string
+	hdr     bool
+	version editor.SourceVersion
+	page    int
+	frame   image.Image
+	options editor.ExportOptions
 }
 
 func (job imageExport) checkSource(changedMessage string) error {
-	if job.modified.IsZero() {
-		return nil
-	}
-	info, err := os.Stat(job.source)
-	if err != nil {
-		return err
-	}
-	if info.Size() != job.size || !info.ModTime().Equal(job.modified) {
+	if job.version.Info != nil && !job.version.Matches(job.source) {
 		return fmt.Errorf("%s", changedMessage)
 	}
 	return nil
@@ -637,7 +629,7 @@ func (a *AppUI) startSave(overwrite bool) {
 	exportOpts := a.buildExportOptionsForSave(source, asset, rec, rot90, anns, strip, useModalOverrides)
 	job := imageExport{
 		editSnapshot: snap, source: source, page: asset.PageIndex, frame: captureAssetAnimFrame(asset),
-		size: asset.FileSize, modified: asset.SourceModified, hdr: asset.IsHDR(),
+		version: editor.SourceVersion{Info: asset.SourceInfo}, hdr: asset.IsHDR(),
 		options: exportOpts,
 	}
 	a.clearSavePrompt()
@@ -657,7 +649,7 @@ func (a *AppUI) startSave(overwrite bool) {
 			if err == nil {
 				data, lossless, err = job.encode(destination, overwrite, tr.SaveNoOverwriteHDR)
 			}
-			if err == nil && overwrite {
+			if err == nil {
 				err = job.checkSource(tr.SaveSourceChanged)
 			}
 			saved := destination

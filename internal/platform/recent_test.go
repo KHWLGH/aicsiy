@@ -95,6 +95,35 @@ func TestRecentPersistenceDedupCapPruneAndClear(t *testing.T) {
 	}
 }
 
+func TestRecentDelayedPageAndBookmarkEdits(t *testing.T) {
+	dir := t.TempDir()
+	store := filepath.Join(dir, "recent.json")
+	book := filepath.Join(dir, "book.cbz")
+	if err := os.WriteFile(book, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	save := func(entry string, when int64, bookmarks, edited []string) {
+		t.Helper()
+		progress := &ReadingProgress{Entry: entry, UpdatedAt: when, Bookmarks: bookmarks, EditedBookmarks: edited}
+		if _, err := RecordRecentBatchAt(store, []RecentItem{{Path: book, Reading: progress}}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("3.png", 30, []string{"3.png"}, []string{"3.png"})
+	save("2.png", 20, []string{"1.png", "2.png"}, []string{"2.png"})
+	got := RecentReadingAt(store, book)
+	if got == nil || got.Entry != "3.png" || !slices.Equal(got.Bookmarks, []string{"3.png", "2.png"}) {
+		t.Fatalf("late flush lost the latest page or the other window's bookmarks: %+v", got)
+	}
+	if err := ClearRecentAt(store); err != nil {
+		t.Fatal(err)
+	}
+	save("1.png", 40, got.Bookmarks, nil)
+	if got := RecentReadingAt(store, book); got == nil || len(got.Bookmarks) != 0 {
+		t.Fatalf("page turn restored cleared bookmarks: %+v", got)
+	}
+}
+
 func TestRecentBatchMergesInDisplayOrder(t *testing.T) {
 	dir := t.TempDir()
 	store := filepath.Join(dir, "recent.json")

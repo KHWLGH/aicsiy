@@ -12,24 +12,28 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// Prefer pending updates: the reader can reopen a book before the idle flush.
+// A local page turn may still be queued. Once flushed, another window can
+// update or clear the book, so read the shared store again on each open.
 func (a *AppUI) readingProgress(path string) *platform.ReadingProgress {
 	b := a.recents()
 	b.mu.Lock()
-	for _, list := range [][]platform.RecentItem{b.pending, b.saved} {
-		for _, item := range list {
-			if platform.EqualPath(item.Path, path) {
-				b.mu.Unlock()
-				return item.Reading
-			}
+	var pending *platform.ReadingProgress
+	for _, item := range b.pending {
+		if platform.EqualPath(item.Path, path) {
+			pending = item.Reading
+			break
 		}
 	}
 	cleared := b.clear
 	b.mu.Unlock()
 	if cleared {
-		return nil
+		return pending
 	}
-	return platform.RecentReadingAt(b.path, path)
+	saved := platform.RecentReadingAt(b.path, path)
+	if pending != nil {
+		return pending.MergeReading(saved)
+	}
+	return saved
 }
 
 func (a *AppUI) resumeArchive(pl *app.Playlist) {
@@ -81,7 +85,7 @@ func (a *AppUI) archiveCommands() []paletteEntry {
 				} else {
 					a.pageBookmarks = append(a.pageBookmarks, entry)
 				}
-				a.recordRecentAsync(path)
+				a.recordRecent(path, entry)
 				a.pushToast(title)
 			},
 		},

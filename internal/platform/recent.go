@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,38 @@ type ReadingProgress struct {
 	Page      int      `json:"page"`
 	Total     int      `json:"total"`
 	Bookmarks []string `json:"bookmarks,omitempty"`
+	UpdatedAt int64    `json:"updated_at_ns,omitempty"`
+
+	// Only explicit bookmark edits should replace another window's choices.
+	EditedBookmarks []string `json:"-"`
+}
+
+// MergeReading applies queued page and bookmark changes to the latest saved
+// copy. A delayed idle flush can arrive after a more recent page turn.
+func (p *ReadingProgress) MergeReading(saved *ReadingProgress) *ReadingProgress {
+	if p == nil || p.UpdatedAt == 0 {
+		return p
+	}
+	merged := *p
+	merged.EditedBookmarks = nil
+	merged.Bookmarks = nil
+	if saved != nil {
+		if saved.UpdatedAt > p.UpdatedAt {
+			merged = *saved
+		}
+		merged.Bookmarks = slices.Clone(saved.Bookmarks)
+	}
+	for _, entry := range p.EditedBookmarks {
+		i := slices.Index(merged.Bookmarks, entry)
+		if slices.Contains(p.Bookmarks, entry) {
+			if i < 0 {
+				merged.Bookmarks = append(merged.Bookmarks, entry)
+			}
+		} else if i >= 0 {
+			merged.Bookmarks = slices.Delete(merged.Bookmarks, i, i+1)
+		}
+	}
+	return &merged
 }
 
 // RecentItem records one recently opened file, archive, or directory.
@@ -48,7 +81,11 @@ func RecentReadingAt(storePath, path string) *ReadingProgress {
 	}
 	recentMu.Lock()
 	defer recentMu.Unlock()
-	for _, item := range readRecentLocked(storePath) {
+	return recentReading(readRecentLocked(storePath), path)
+}
+
+func recentReading(items []RecentItem, path string) *ReadingProgress {
+	for _, item := range items {
 		if EqualPath(item.Path, path) {
 			return item.Reading
 		}
@@ -119,9 +156,24 @@ func RecordRecentBatchAt(storePath string, opened []RecentItem, reset bool) ([]R
 func saveRecentAt(storePath string, out []RecentItem, reset bool) ([]RecentItem, error) {
 	recentMu.Lock()
 	defer recentMu.Unlock()
+	unlock, err := lockRecentStore(storePath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
-	if !reset && len(out) < MaxRecentItems {
-		out = appendRecent(out, readRecentLocked(storePath), true)
+	var existing []RecentItem
+	if !reset {
+		existing = readRecentLocked(storePath)
+	}
+	for i, item := range out {
+		if item.Reading == nil {
+			continue
+		}
+		out[i].Reading = item.Reading.MergeReading(recentReading(existing, item.Path))
+	}
+	if len(out) < MaxRecentItems {
+		out = appendRecent(out, existing, true)
 	}
 	if err := writeRecentAtomicLocked(storePath, out); err != nil {
 		return nil, err
@@ -147,6 +199,11 @@ func RemoveRecentAt(storePath, target string) ([]RecentItem, error) {
 	recentMu.Lock()
 	defer recentMu.Unlock()
 
+	unlock, err := lockRecentStore(storePath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	existing := readAndCleanRecentLocked(storePath)
 	out := make([]RecentItem, 0, len(existing))
 	for _, item := range existing {

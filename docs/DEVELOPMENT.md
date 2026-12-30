@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [6 Precompiled Shaders](#six-precompiled-shaders--binary-slimming) · [Performance & Hardening](#performance-security--zero-cgo-multi-os-integration) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The stripped Windows x64 executable (`v1.5.0`) is **`21.24 MiB`** (`22,268,928 B`, vs `21.12 MiB` in `v1.4.0`), with optional pure-Rust native libraries (`aicsiy-raw.dll` **`6.17 MiB`** / `6,471,168 B`, `aicsiy-thumb.dll` **`4.65 MiB`** / `4,873,216 B`) loaded dynamically via `syscall` / `purego` / COM.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The stripped Windows x64 executable (`v1.5.1`) is **`21.25 MiB`** (`22,286,336 B`, vs `21.24 MiB` in `v1.5.0`), with optional pure-Rust native libraries (`aicsiy-raw.dll` **`6.17 MiB`** / `6,471,168 B`, `aicsiy-thumb.dll` **`4.65 MiB`** / `4,873,216 B`) loaded dynamically via `syscall` / `purego` / COM.
 
 ## Tech Stack
 
@@ -79,7 +79,7 @@ Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
 | **`compareDiff`** | `internal/ui` | Zero-extra-VRAM GPU pixel difference heatmap shader sampling both Compare slots directly with independent rotation/flip/crop transforms to output `\|A - B\| × Gain` thermal heatmaps or raw RGB diffs |
 
-Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. Current stripped Windows x64 sizes (`v1.5.0`): `aicsiy.exe` is **`21.24 MiB`** (`22,268,928 B`), `aicsiy-raw.dll` is **`6.17 MiB`** (`6,471,168 B`), and `aicsiy-thumb.dll` is **`4.65 MiB`** (`4,873,216 B`). Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Benchmarks and pixel comparison results](PERFORMANCE.md)
+Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. Current stripped Windows x64 sizes (`v1.5.1`): `aicsiy.exe` is **`21.25 MiB`** (`22,286,336 B`), `aicsiy-raw.dll` is **`6.17 MiB`** (`6,471,168 B`), and `aicsiy-thumb.dll` is **`4.65 MiB`** (`4,873,216 B`). Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Benchmarks and pixel comparison results](PERFORMANCE.md)
 
 ## Performance, Security & Zero-CGO Multi-OS Integration
 
@@ -104,7 +104,7 @@ Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-c
 Requires **Go 1.27.4** (`CGO_ENABLED=0`) on Windows 10/11 x64 for full native support. *(Tip: `testdata/samples/` contains ~140 MiB of real high-resolution RAW/HDR test images; use `git clone --depth=1` for a faster checkout.)*
 
 ```powershell
-# Windows Pure-Go Release Build (21.24 MiB, FP16 HDR & 6 Precompiled Shaders)
+# Windows Pure-Go Release Build (21.25 MiB, FP16 HDR & 6 Precompiled Shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Optional pure-Rust extension DLLs (aicsiy-raw.dll 6.17 MiB & aicsiy-thumb.dll 4.65 MiB, OS/UCRT-only imports)

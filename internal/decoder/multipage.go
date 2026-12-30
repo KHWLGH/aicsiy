@@ -45,6 +45,7 @@ func (a *Asset) LoadPage(idx int) (*Asset, error) {
 	}
 	page, err := fn(idx)
 	if page != nil {
+		page.SourceInfo = a.SourceInfo
 		page.SourceModified = a.SourceModified
 	}
 	return page, err

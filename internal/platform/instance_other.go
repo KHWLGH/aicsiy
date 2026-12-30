@@ -7,3 +7,5 @@ func BeginInstanceBootstrap(_ bool, _ []string, _ string) (bool, func()) { retur
 func StartInstanceListener(_ func(paths []string, action string)) func() { return func() {} }
 
 func MarkInstanceActive() {}
+
+func lockRecentStore(_ string) (func(), error) { return func() {}, nil }

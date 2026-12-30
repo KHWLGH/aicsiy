@@ -25,7 +25,7 @@ import (
 
 // Version and VersionTag identify the current aicsiy application release.
 const (
-	Version    = "1.5.0"
+	Version    = "1.5.1"
 	VersionTag = "v" + Version
 )
 
@@ -192,7 +192,7 @@ type State struct {
 	AnimSpeed             float64
 	Watcher               *DirWatcher
 	OnFileReloaded        func(path string)
-	OnFileRenamed         func(oldPath, newPath string)
+	OnFilesRenamed        func(previousActive string, mapping map[string]string)
 	OnColorProfileChanged func()
 
 	// Last stage dimensions (DIPs) captured during render for keyboard-triggered zooms.
@@ -1060,8 +1060,9 @@ func (s *State) RefreshFolder() bool {
 		arc := s.Playlist.ArchivePath()
 		return s.OpenArchive(arc, archive.ActivePassword(arc)) == nil
 	}
+	previous := s.comparePlaylistSlots()
 	changed, activeRemoved := s.Playlist.Refresh()
-	return s.finishRefresh(changed, activeRemoved)
+	return s.finishRefresh(changed, activeRemoved, previous)
 }
 
 // RefreshFolderAsync scans the active folder completely off the UI thread and applies the resulting
@@ -1099,6 +1100,7 @@ func (s *State) RefreshFolderAsync() {
 				s.pendingFolderRefresh = true
 				return
 			}
+			previous := s.comparePlaylistSlots()
 			changed, activeRemoved := s.Playlist.ApplySnapshot(fresh)
 			if cfg.SortMode != s.Settings.SortMode || cfg.SortDesc != s.Settings.SortDesc ||
 				s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc ||
@@ -1106,12 +1108,21 @@ func (s *State) RefreshFolderAsync() {
 				s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 				changed = true
 			}
-			s.finishRefresh(changed, activeRemoved)
+			s.finishRefresh(changed, activeRemoved, previous)
 		})
 	}()
 }
 
-func (s *State) reconcileCompareSlotsAfterPlaylistChange() {
+// Picked or dropped images can live outside the playlist. Only replace slots
+// whose files actually disappeared from the list during this update.
+func (s *State) comparePlaylistSlots() [2]bool {
+	if !s.Compare.Active {
+		return [2]bool{}
+	}
+	return [2]bool{s.Playlist.IndexOf(s.Compare.SlotA.Path) >= 0, s.Playlist.IndexOf(s.Compare.SlotB.Path) >= 0}
+}
+
+func (s *State) reconcileCompareSlotsAfterPlaylistChange(previous [2]bool) {
 	if !s.Compare.Active {
 		return
 	}
@@ -1119,14 +1130,15 @@ func (s *State) reconcileCompareSlotsAfterPlaylistChange() {
 		s.clearCompareState()
 		return
 	}
-	if s.Compare.SlotA.Path != "" && s.Playlist.IndexOf(s.Compare.SlotA.Path) < 0 {
+	if previous[CompareSlotA] && s.Playlist.IndexOf(s.Compare.SlotA.Path) < 0 {
 		s.Compare.SlotA.Path = s.Playlist.Current()
 		s.Compare.SlotA.Viewport = newCompareViewport(s.Viewport)
 	}
-	if s.Compare.SlotB.Path != "" && s.Playlist.IndexOf(s.Compare.SlotB.Path) < 0 {
-		alt := ""
-		if cur := s.Compare.SlotA.Path; cur != "" {
-			if idx := s.Playlist.IndexOf(cur); idx >= 0 && s.Playlist.Len() > 1 {
+	if previous[CompareSlotB] && s.Playlist.IndexOf(s.Compare.SlotB.Path) < 0 {
+		alt := s.Playlist.Current()
+		if idx := s.Playlist.IndexOf(s.Compare.SlotA.Path); idx >= 0 {
+			alt = ""
+			if s.Playlist.Len() > 1 {
 				alt = s.Playlist.At((idx + 1) % s.Playlist.Len())
 			}
 		}
@@ -1135,7 +1147,7 @@ func (s *State) reconcileCompareSlotsAfterPlaylistChange() {
 	}
 }
 
-func (s *State) finishRefresh(changed, activeRemoved bool) bool {
+func (s *State) finishRefresh(changed, activeRemoved bool, previous [2]bool) bool {
 	s.StopGalleryScan()
 	if s.Playlist.SortMode() == SortByDateTaken {
 		s.scheduleDateTakenScan()
@@ -1147,7 +1159,7 @@ func (s *State) finishRefresh(changed, activeRemoved bool) bool {
 		s.CloseImage()
 		return true
 	}
-	s.reconcileCompareSlotsAfterPlaylistChange()
+	s.reconcileCompareSlotsAfterPlaylistChange(previous)
 	if activeRemoved {
 		s.onActiveChanged()
 	} else {
@@ -1362,8 +1374,8 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		}
 	}
 	s.pageDimsMu.Unlock()
-	if s.OnFileRenamed != nil {
-		s.OnFileRenamed(cur, dst)
+	if s.OnFilesRenamed != nil {
+		s.OnFilesRenamed(cur, map[string]string{platform.PathKey(cur): dst})
 	}
 	s.onActiveChanged()
 	if wasHydrating && s.Host != nil && !s.Playlist.IsExplicitList() {
@@ -2682,12 +2694,13 @@ func (s *State) RemovePathFromPlaylist(path string) {
 		s.Watcher.MarkDirSynced(2 * time.Second)
 	}
 	s.invalidateGalleryInfo(path)
+	previous := s.comparePlaylistSlots()
 	_, hasMore, activeRemoved := s.Playlist.RemovePath(path)
 	if !hasMore {
 		s.CloseImage()
 		return
 	}
-	s.reconcileCompareSlotsAfterPlaylistChange()
+	s.reconcileCompareSlotsAfterPlaylistChange(previous)
 	if activeRemoved {
 		s.onActiveChanged()
 	} else {

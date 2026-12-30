@@ -31,15 +31,11 @@ func OpenRAWPreview(ctx context.Context, path string) (*Asset, error) {
 	if archive.IsVirtualPath(path) || !isRAWCandidateExt(path) || ctx.Err() != nil {
 		return nil, nil
 	}
-	f, err := os.Open(path)
+	f, st, err := openImageSource(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
 	jpg, err := imgmeta.ExtractRAWPreviewReader(f, st.Size(), maxRawPreviewBytes)
 	if err != nil || len(jpg) == 0 || ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -48,7 +44,12 @@ func OpenRAWPreview(ctx context.Context, path string) (*Asset, error) {
 	if meta, ok := imgmeta.Read(f, st.Size()); ok {
 		orient = meta.Orientation
 	}
-	return buildRAWAssetWithOrient(ctx, path, jpg, orient, st.Size())
+	asset, err := buildRAWAssetWithOrient(ctx, path, jpg, orient, st.Size())
+	if asset != nil {
+		asset.SourceInfo = st
+		asset.SourceModified = st.ModTime()
+	}
+	return asset, err
 }
 
 func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
@@ -245,10 +246,11 @@ func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
 	if !IsRAWFastProxyCandidate(path) || ctx.Err() != nil {
 		return nil, nil
 	}
-	st, err := os.Stat(path)
+	f, st, err := openImageSource(path)
 	if err != nil {
 		return nil, err
 	}
+	f.Close()
 	return decodeRAWFitProxy(ctx, path, st, false)
 }
 
@@ -299,6 +301,7 @@ func decodeRAWFitProxy(ctx context.Context, path string, st os.FileInfo, fileOnl
 		Format:         FormatRAW,
 		FormatLabel:    rawFormatLabel(path),
 		FileSize:       st.Size(),
+		SourceInfo:     st,
 		SourceModified: st.ModTime(),
 		Width:          origW,
 		Height:         origH,

@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"image"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,6 +63,7 @@ type Asset struct {
 	Format         Format
 	FormatLabel    string
 	FileSize       int64
+	SourceInfo     os.FileInfo // Handle-based identity for local files, nil for archive entries.
 	SourceModified time.Time
 	Width          int
 	Height         int

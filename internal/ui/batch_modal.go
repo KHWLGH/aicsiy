@@ -642,6 +642,7 @@ func (a *AppUI) applyBatchRename() bool {
 		a.forgetPathCaches(it.Src)
 		a.forgetPathCaches(it.Dst)
 	}
+	a.pushToast(fmt.Sprintf(tr.ToastBatchRenamedFmt, len(done)))
 	st.ApplyBatchRename(mapping)
 	a.galleryClearSelection()
 	for _, path := range selected {
@@ -653,7 +654,6 @@ func (a *AppUI) applyBatchRename() bool {
 	if st.Watcher != nil {
 		st.Watcher.MarkDirSynced(3 * time.Second)
 	}
-	a.pushToast(fmt.Sprintf(tr.ToastBatchRenamedFmt, len(done)))
 	a.closeBatchModal()
 	return true
 }
@@ -842,27 +842,25 @@ func (a *AppUI) startBatchConvert() bool {
 		}
 		run.results = results
 		s.paths = nil
-		failed := 0
+		failed, skipped := 0, 0
 		for _, result := range results {
 			if result.output != "" {
 				continue
 			}
 			s.paths = append(s.paths, result.source)
-			if result.err != nil && !errors.Is(result.err, context.Canceled) {
+			if errors.Is(result.err, decoder.ErrSequence) {
+				skipped++
+			} else if result.err != nil && !errors.Is(result.err, context.Canceled) {
 				failed++
 			}
 		}
 		s.allPaths, s.visiblePaths = s.paths, s.paths
-		run.summary = fmt.Sprintf(tr.BatchResultFmt, len(written), failed, len(s.paths)-failed)
+		run.summary = fmt.Sprintf(tr.BatchResultFmt, len(written), skipped, failed, len(s.paths)-failed-skipped)
 		for _, err := range errs {
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) || errors.Is(err, decoder.ErrSequence) {
 				continue
 			}
-			msg := err.Error()
-			if errors.Is(err, decoder.ErrSequence) {
-				msg = strings.Replace(msg, decoder.ErrSequence.Error(), tr.BatchSkipSequences, 1)
-			}
-			a.pushToastError(fmt.Sprintf(tr.ToastBatchConvertFailFmt, msg))
+			a.pushToastError(fmt.Sprintf(tr.ToastBatchConvertFailFmt, err.Error()))
 			break
 		}
 	}

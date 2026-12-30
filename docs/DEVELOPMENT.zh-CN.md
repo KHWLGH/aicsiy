@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [6 套预编译着色器](#六套预编译着色器与体积瘦身) · [性能与安全加固](#性能设计安全加固与零-cgo-多平台集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 精简发行主程序（`v1.5.0`）为 **`21.24 MiB`**（`22,268,928 B`；`v1.4.0` 为 `21.12 MiB`），可独立运行；可选纯 Rust 扩展库（`aicsiy-raw.dll` **`6.17 MiB`** / `6,471,168 B`、`aicsiy-thumb.dll` **`4.65 MiB`** / `4,873,216 B`）通过 `syscall` / `purego` / COM 动态加载。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 精简发行主程序（`v1.5.1`）为 **`21.25 MiB`**（`22,286,336 B`；`v1.5.0` 为 `21.24 MiB`），可独立运行；可选纯 Rust 扩展库（`aicsiy-raw.dll` **`6.17 MiB`** / `6,471,168 B`、`aicsiy-thumb.dll` **`4.65 MiB`** / `4,873,216 B`）通过 `syscall` / `purego` / COM 动态加载。
 
 ## 技术栈
 
@@ -79,7 +79,7 @@ aicsiy/
 | **`alphaGrid`** | `internal/ui` | 分辨率无关的深/浅色透明背景棋盘格着色器 |
 | **`compareDiff`** | `internal/ui` | 零额外显存 GPU 像素差异热力图着色器（直接采样双图槽位纹理，独立映射各自旋转/翻转/裁剪变换，实时渲染 `\|A - B\| × Gain` 热力图或原始 RGB 差值） |
 
-Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。当前 Windows x64 精简产物体积（`v1.5.0`）：`aicsiy.exe` 为 **`21.24 MiB`**（`22,268,928 B`），`aicsiy-raw.dll` 为 **`6.17 MiB`**（`6,471,168 B`），`aicsiy-thumb.dll` 为 **`4.65 MiB`**（`4,873,216 B`）。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[性能基准与像素对比](PERFORMANCE.zh-CN.md)
+Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。当前 Windows x64 精简产物体积（`v1.5.1`）：`aicsiy.exe` 为 **`21.25 MiB`**（`22,286,336 B`），`aicsiy-raw.dll` 为 **`6.17 MiB`**（`6,471,168 B`），`aicsiy-thumb.dll` 为 **`4.65 MiB`**（`4,873,216 B`）。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[性能基准与像素对比](PERFORMANCE.zh-CN.md)
 
 ## 性能设计、安全加固与零 CGO 多平台集成
 
@@ -104,7 +104,7 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11
 需 **Go 1.27.4**（`CGO_ENABLED=0`），Windows 10/11 x64 下提供完整原生支持。*（提示：`testdata/samples/` 包含约 140 MiB 高分辨率 RAW/HDR 实拍测试样张，快速拉取源码建议使用 `git clone --depth=1`。）*
 
 ```powershell
-# Windows 纯 Go 完整发行编译（21.24 MiB，启用原生 FP16 HDR 与 6 套预编译着色器）
+# Windows 纯 Go 完整发行编译（21.25 MiB，启用原生 FP16 HDR 与 6 套预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 可选：构建纯 Rust 扩展 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB，仅依赖 OS/UCRT）

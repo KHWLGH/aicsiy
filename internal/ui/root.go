@@ -1384,7 +1384,14 @@ func NewAppUI(state *app.State) *AppUI {
 			prevColorChanged()
 		}
 	}
-	state.OnFileRenamed = func(oldPath, newPath string) {
+	state.OnFilesRenamed = func(oldPath string, mapping map[string]string) {
+		if err := a.renameDrafts(mapping); err != nil {
+			a.pushToastError(a.tr().ToastSaveFailed + err.Error())
+		}
+		newPath, moved := mapping[platform.PathKey(oldPath)]
+		if !moved {
+			return
+		}
 		a.commitPendingCropIfActive()
 		a.renamedActivePath = newPath
 		a.metaStore.Invalidate(oldPath)
@@ -1409,7 +1416,6 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
-		a.draft = nil
 		if a.galleryList != state.Playlist {
 			a.galleryList = nil
 		}
@@ -1420,8 +1426,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.wakeChrome()
 		if a.renamedActivePath != "" && platform.EqualPath(a.renamedActivePath, path) {
 			a.renamedActivePath = ""
-			// State.RenameCurrent invokes OnFileRenamed before onActiveChanged (which resets Viewport);
-			// preserve live edits, full Undo/Redo history, and persistent orientation seamlessly!
+			// onActiveChanged resets the viewport. Keep the same edit and draft session.
 			state.Viewport.Rotation90 = a.editRotation90
 			state.Viewport.FlipH = a.Recipe.FlipH
 			state.Viewport.FlipV = a.Recipe.FlipV
@@ -1434,6 +1439,7 @@ func NewAppUI(state *app.State) *AppUI {
 			}
 			return
 		}
+		a.draft = nil
 		a.renamedActivePath = ""
 		a.zoom.closeAll()
 		a.historyPopoverOpen = false

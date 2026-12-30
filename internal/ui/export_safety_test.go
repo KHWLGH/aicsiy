@@ -164,6 +164,60 @@ func TestCleanSaveAndMetadataVersionChecks(t *testing.T) {
 	}
 }
 
+func TestOverwriteRejectsReplacementWithSameSizeAndTime(t *testing.T) {
+	writeBMP := func(path string, c color.RGBA) {
+		img := image.NewRGBA(image.Rect(0, 0, 64, 32))
+		img.SetRGBA(0, 0, c)
+		data, err := editor.EncodeBytes(img, ".bmp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "photo.bmp")
+	other := filepath.Join(t.TempDir(), "replacement.bmp")
+	writeBMP(path, color.RGBA{R: 200, A: 255})
+	writeBMP(other, color.RGBA{B: 200, A: 255})
+	_, st, a := newWave2BApp(t, path)
+	defer a.ReleaseResources()
+	defer st.CloseImage()
+	st.EnterQuickEdit(false)
+	a.rotateCW()
+	_, asset, _ := st.CurrentAsset()
+	if err := os.Chtimes(other, asset.SourceModified, asset.SourceModified); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+	replacement := readTestFile(t, path)
+	a.saveOverwriteAndFinish(nil)
+	if !a.WaitForPendingSaves(3*time.Second) || !bytes.Equal(replacement, readTestFile(t, path)) || !a.hasUnsavedEdits() {
+		t.Fatal("edits were applied to the replacement file")
+	}
+}
+
+func TestEXIFCopyRejectsChangedSource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "photo.jpg")
+	makeTestEXIFJPEG(t, path, 100, 60)
+	host, st, a := newWave2BApp(t, path)
+	defer a.ReleaseResources()
+	defer st.CloseImage()
+	if !a.openEXIFEditModal(path) {
+		t.Fatal("EXIF editor unavailable")
+	}
+	a.exifEdit.artist = "Original artist"
+	makeTestEXIFJPEG(t, path, 170, 90)
+	host.saveDst = filepath.Join(t.TempDir(), "copy.jpg")
+	a.submitEXIFEdit(nil, false)
+	if wave2bFileExists(host.saveDst) || !a.exifEdit.open || a.exifEdit.saving ||
+		a.exifEdit.artist != "Original artist" || a.exifEdit.errMsg != a.tr().SaveSourceChanged {
+		t.Fatalf("stale EXIF copy: %+v", a.exifEdit)
+	}
+}
+
 func TestPrivacyStripOrientation(t *testing.T) {
 	for _, ext := range []string{".webp", ".png", ".jpg"} {
 		t.Run(ext, func(t *testing.T) {
@@ -245,6 +299,12 @@ func TestBatchArchiveMetadataAndSequenceRetry(t *testing.T) {
 		t.Fatal("missing retry list")
 	}
 	results := s.currentRun().results
+	if got := s.currentRun().summary; got != "1 saved · 2 skipped · 0 failed · 0 unfinished" {
+		t.Fatalf("unexpected batch summary: %s", got)
+	}
+	if len(a.pendingToasts) > 0 && a.pendingToasts[0].Type == "error" {
+		t.Fatal("intentional skips reported as errors")
+	}
 	if len(results) != 3 || !wave2bFileExists(results[0].output) ||
 		!errors.Is(results[1].err, decoder.ErrSequence) || !errors.Is(results[2].err, decoder.ErrSequence) {
 		t.Fatalf("incorrect per-file report: %+v", results)

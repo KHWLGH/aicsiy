@@ -166,10 +166,10 @@ func (s *State) ApplyBatchRename(mapping map[string]string) {
 	s.pageDimsMu.Unlock()
 	current := s.Playlist.Current()
 	s.Playlist.RenamePaths(mapping)
-	if dst, moved := mapping[platform.PathKey(current)]; moved {
-		if s.OnFileRenamed != nil {
-			s.OnFileRenamed(current, dst)
-		}
+	if s.OnFilesRenamed != nil {
+		s.OnFilesRenamed(current, mapping)
+	}
+	if _, moved := mapping[platform.PathKey(current)]; moved {
 		s.onActiveChanged()
 	} else {
 		s.syncPrefetch()

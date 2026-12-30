@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -2748,7 +2749,7 @@ func readEditableEXIFFromTIFF(tiff []byte) EditableEXIF {
 
 // SourceVersion captures the identity of an open file as well as its last write.
 type SourceVersion struct {
-	info os.FileInfo
+	Info os.FileInfo
 }
 
 func ReadSourceVersion(path string) (SourceVersion, error) {
@@ -2758,13 +2759,39 @@ func ReadSourceVersion(path string) (SourceVersion, error) {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	return SourceVersion{info: info}, err
+	return SourceVersion{Info: info}, err
 }
 
 func (v SourceVersion) Matches(path string) bool {
 	now, err := ReadSourceVersion(path)
-	return err == nil && v.info != nil && v.info.Size() == now.info.Size() &&
-		v.info.ModTime().Equal(now.info.ModTime()) && os.SameFile(v.info, now.info)
+	return err == nil && v.matchesInfo(now.Info)
+}
+
+func (v SourceVersion) matchesInfo(info os.FileInfo) bool {
+	return v.Info != nil && v.Info.Size() == info.Size() &&
+		v.Info.ModTime().Equal(info.ModTime()) && os.SameFile(v.Info, info)
+}
+
+var ErrSourceChanged = errors.New("source file changed")
+
+func (v SourceVersion) readEditedEXIF(path string, edit EditableEXIF) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !v.matchesInfo(info) {
+		return nil, ErrSourceChanged
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	return UpdateEditableEXIFBytes(data, filepath.Ext(path), edit)
 }
 
 // UpdateEditableEXIF losslessly updates editable EXIF fields (DateTimeOriginal, Description,
@@ -2786,18 +2813,11 @@ func UpdateEditableEXIF(path string, edit EditableEXIF) error {
 func (version SourceVersion) UpdateEditableEXIF(path string, edit EditableEXIF) error {
 	check := func() error {
 		if !version.Matches(path) {
-			return fmt.Errorf("exif edit: source file changed")
+			return ErrSourceChanged
 		}
 		return nil
 	}
-	if err := check(); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	updated, err := UpdateEditableEXIFBytes(data, filepath.Ext(path), edit)
+	updated, err := version.readEditedEXIF(path, edit)
 	if err != nil {
 		return err
 	}
@@ -2811,6 +2831,15 @@ func UpdateEditableEXIFCopy(srcPath, dstPath string, edit EditableEXIF) (string,
 	if strings.TrimSpace(srcPath) == "" {
 		return "", fmt.Errorf("exif edit: empty source path")
 	}
+	version, err := ReadSourceVersion(srcPath)
+	if err != nil {
+		return "", err
+	}
+	return version.UpdateEditableEXIFCopy(srcPath, dstPath, edit)
+}
+
+// UpdateEditableEXIFCopy uses the source captured when the EXIF editor opened.
+func (version SourceVersion) UpdateEditableEXIFCopy(srcPath, dstPath string, edit EditableEXIF) (string, error) {
 	if strings.TrimSpace(dstPath) == "" {
 		return "", fmt.Errorf("exif edit: empty destination path")
 	}
@@ -2823,13 +2852,12 @@ func UpdateEditableEXIFCopy(srcPath, dstPath string, edit EditableEXIF) (string,
 	if srcExt != "" && !SameFormatFamily(srcExt, dstExt) {
 		return "", fmt.Errorf("exif edit: lossless save requires keeping the original format (%s), got %s", srcExt, dstExt)
 	}
-	data, err := os.ReadFile(srcPath)
+	updated, err := version.readEditedEXIF(srcPath, edit)
 	if err != nil {
 		return "", err
 	}
-	updated, err := UpdateEditableEXIFBytes(data, srcExt, edit)
-	if err != nil {
-		return "", err
+	if !version.Matches(srcPath) {
+		return "", ErrSourceChanged
 	}
 	return SaveCopyAtomic(srcPath, dstPath, updated)
 }

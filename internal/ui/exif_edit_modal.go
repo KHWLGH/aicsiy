@@ -36,8 +36,8 @@ var updateEditableEXIFFn = func(version editor.SourceVersion, path, dateTime, de
 }
 
 // updateEditableEXIFCopyFn persists edited basic EXIF metadata to dstPath without touching srcPath or re-encoding pixels.
-var updateEditableEXIFCopyFn func(srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) = func(srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) {
-	return editor.UpdateEditableEXIFCopy(srcPath, dstPath, editor.EditableEXIF{
+var updateEditableEXIFCopyFn = func(version editor.SourceVersion, srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) {
+	return version.UpdateEditableEXIFCopy(srcPath, dstPath, editor.EditableEXIF{
 		DateTimeOriginal: dateTime,
 		Description:      desc,
 		Artist:           artist,
@@ -233,6 +233,9 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 			if errors.Is(err, errEXIFEditUnavailable) {
 				msg = tr.ExifEditUnavailable
 				toastMsg = tr.ExifEditUnavailable
+			} else if errors.Is(err, editor.ErrSourceChanged) {
+				msg = tr.SaveSourceChanged
+				toastMsg = msg
 			}
 			a.exifEdit.errMsg = msg
 			if ctx != nil {
@@ -276,6 +279,7 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 	}
 
 	host := st.Host
+	version := s.version
 	if overwrite {
 		if canOW, reason := a.canOverwriteEXIFEdit(target); !canOW {
 			if reason == "" {
@@ -285,7 +289,6 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 			a.toastError(c, reason)
 			return
 		}
-		version := s.version
 		if !version.Matches(target) {
 			s.errMsg = tr.SaveSourceChanged
 			a.pushToastError(s.errMsg)
@@ -338,14 +341,14 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 			return
 		}
 		if a.shellExtras() == nil && !a.asyncOffloadForce {
-			savedPath, err := copyFn(target, dst, dt, desc, artist, copyright)
+			savedPath, err := copyFn(version, target, dst, dt, desc, artist, copyright)
 			finishUI(c, savedPath, false, err)
 			return
 		}
 		a.saveWG.Add(1)
 		go func() {
 			defer a.saveWG.Done()
-			savedPath, err := copyFn(target, dst, dt, desc, artist, copyright)
+			savedPath, err := copyFn(version, target, dst, dt, desc, artist, copyright)
 			host.Update(func() {
 				finishUI(nil, savedPath, false, err)
 			})

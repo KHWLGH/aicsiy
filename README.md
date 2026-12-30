@@ -66,7 +66,7 @@
 - **Quick Edit, Crop & 12-Tool Annotate**: Same-window 16-slider GPU grading, custom presets & `.cube` 3D LUTs, Tone Curves, 8-Band HSL, Spot Heal, straighten & perspective correction, Smart Trim, EXIF frames & watermarks, 12 annotation tools (incl. Spotlight), local draft recovery, and safe saving.
 - **Dual Compare & Lightweight Gallery**: Press `C` for Side-by-Side, Top-Bottom, Split Curtain, or Pixel Diff Heatmap with synced zoom; press `G` for Gallery with filter syntax, 6 sort modes, and multi-select batch rename, convert, and trash.
 - **Reading, Measurement & Direct Archives**: Split Eyedropper & Pixel Ruler (`Shift+I`), Dual-Page comic/manga reading (`3`), native system OCR & QR code scanning, plus direct browsing of ZIP/CBZ/TAR and 2-level nested archives with CJK encoding detection, reading progress, and bookmarks ([Archive Browsing](docs/GUIDE.md#archive-browsing)).
-- **Desktop Integration & Small Single Binary**: Automatic folder watching, native drag-out, multi-monitor wallpaper framing, optional Windows Explorer thumbnails, optional **Low Resource Mode** with automatic minimize/idle reclamation, direct GitHub Releases updates with strict SHA-256 verification, and **72 shortcuts** ([Keyboard and Mouse Shortcuts](docs/GUIDE.md#keyboard-and-mouse-shortcuts)). Windows x64 `aicsiy.exe` is `21.24 MiB` with zero C/C++ runtime dependencies; every platform stays under **30 MiB**.
+- **Desktop Integration & Small Single Binary**: Automatic folder watching, native drag-out, multi-monitor wallpaper framing, optional Windows Explorer thumbnails, optional **Low Resource Mode** with automatic minimize/idle reclamation, direct GitHub Releases updates with strict SHA-256 verification, and **72 shortcuts** ([Keyboard and Mouse Shortcuts](docs/GUIDE.md#keyboard-and-mouse-shortcuts)). Windows x64 `aicsiy.exe` is `21.25 MiB` with zero C/C++ runtime dependencies; every platform stays under **30 MiB**.
 
 ## Download
 
@@ -89,7 +89,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Installer & portable setup, all features, archive browsing, 37 viewing & 11 export formats, HDR/ICC color management, and 72 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Tech stack, rendering pipeline, 6 precompiled shaders, RAW interface, security hardening, build/tests, and release packaging |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | Live memory, RAW decoding, thumbnail, grading, color accuracy, and binary size benchmarks |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.5.0](changelog/1.5.0/en-US.md)** · [简体中文](changelog/1.5.0/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.5.1](changelog/1.5.1/en-US.md)** · [简体中文](changelog/1.5.1/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source
@@ -97,7 +97,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 Built with **Go 1.27+** (`CGO_ENABLED=0`) and [`egoist/mygo`](https://github.com/egoist/mygo) — no GCC / MinGW / MSVC required. See **[Architecture & Development](docs/DEVELOPMENT.md)** for cross-platform builds, shaders, screenshot capture, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (21.24 MiB)
+# Windows Pure-Go release build (21.25 MiB)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Optional pure-Rust extension DLLs (aicsiy-raw.dll 6.17 MiB + aicsiy-thumb.dll 4.65 MiB)

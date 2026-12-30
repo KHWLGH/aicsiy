@@ -35,6 +35,32 @@ func waitCompareReady(t *testing.T, st *app.State, slot app.CompareSlot) *decode
 	return nil
 }
 
+func TestCompareExternalSlotSurvivesRefresh(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "1.png")
+	second := filepath.Join(dir, "2.png")
+	external := filepath.Join(t.TempDir(), "chosen.png")
+	writeTestPNG(t, first, 120, 70, color.RGBA{G: 80, A: 255})
+	writeTestPNG(t, external, 150, 70, color.RGBA{B: 100, A: 255})
+	host, st, a := newWave2BApp(t, first)
+	defer a.ReleaseResources()
+	defer st.CloseImage()
+	st.EnterCompare()
+	host.openPaths = []string{external}
+	a.openCompareFilePicker(app.CompareSlotB)
+	waitCompareReady(t, st, app.CompareSlotB)
+	writeTestPNG(t, second, 60, 100, color.RGBA{R: 100, A: 255})
+	a.refreshFolderAndCurrent(nil)
+	if st.Playlist.Len() != 2 || st.Compare.SlotB.Path != external {
+		t.Fatalf("refresh replaced the external slot with %q", st.Compare.SlotB.Path)
+	}
+	st.SwapCompareSlots()
+	st.RemovePathFromPlaylist(first)
+	if st.Compare.SlotA.Path != external || st.Compare.SlotB.Path != second {
+		t.Fatalf("unexpected slots after removing the local image: %q, %q", st.Compare.SlotA.Path, st.Compare.SlotB.Path)
+	}
+}
+
 type trashCountingHost struct {
 	fakeHost
 	trashCalls int

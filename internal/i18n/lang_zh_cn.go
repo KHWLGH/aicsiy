@@ -634,7 +634,7 @@ var zhStrings = Strings{
 	BatchFirstOnly:                 "动图或多页图片仅导出第一帧或第一页",
 	BatchSkipSequences:             "已跳过动图或多页图片",
 	BatchRetryFmt:                  "重试剩余 %d 项",
-	BatchResultFmt:                 "已写入 %d 项 · 失败 %d 项 · 未完成 %d 项",
+	BatchResultFmt:                 "已写入 %d 项 · 跳过 %d 项 · 失败 %d 项 · 未完成 %d 项",
 	BatchNotStarted:                "未开始",
 	BatchCanceled:                  "已取消",
 	FilePreset:                     "调色预设",
