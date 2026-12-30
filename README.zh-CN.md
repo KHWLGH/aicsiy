@@ -100,7 +100,7 @@
 # Windows 纯 Go 发行构建（21.25 MiB）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# 可选：构建纯 Rust 扩展 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB）
+# 可选：构建纯 Rust 扩展 DLL（Windows x64 便携包内的 aicsiy-raw.dll 6.71 MiB 与 aicsiy-thumb.dll 5.00 MiB）
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # 静态检查与全量测试

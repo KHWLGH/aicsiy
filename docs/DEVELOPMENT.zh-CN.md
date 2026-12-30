@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [6 套预编译着色器](#六套预编译着色器与体积瘦身) · [性能与安全加固](#性能设计安全加固与零-cgo-多平台集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 精简发行主程序（`v1.5.1`）为 **`21.25 MiB`**（`22,286,336 B`；`v1.5.0` 为 `21.24 MiB`），可独立运行；可选纯 Rust 扩展库（`aicsiy-raw.dll` **`6.17 MiB`** / `6,471,168 B`、`aicsiy-thumb.dll` **`4.65 MiB`** / `4,873,216 B`）通过 `syscall` / `purego` / COM 动态加载。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 精简发行主程序（`v1.5.1`）为 **`21.25 MiB`**（`22,286,336 B`；`v1.5.0` 为 `21.24 MiB`），可独立运行；可选纯 Rust 扩展库（`aicsiy-raw.dll` **`6.71 MiB`** / `7,036,416 B`、`aicsiy-thumb.dll` **`5.00 MiB`** / `5,238,784 B`）通过 `syscall` / `purego` / COM 动态加载。
 
 ## 技术栈
 
@@ -79,7 +79,7 @@ aicsiy/
 | **`alphaGrid`** | `internal/ui` | 分辨率无关的深/浅色透明背景棋盘格着色器 |
 | **`compareDiff`** | `internal/ui` | 零额外显存 GPU 像素差异热力图着色器（直接采样双图槽位纹理，独立映射各自旋转/翻转/裁剪变换，实时渲染 `\|A - B\| × Gain` 热力图或原始 RGB 差值） |
 
-Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。当前 Windows x64 精简产物体积（`v1.5.1`）：`aicsiy.exe` 为 **`21.25 MiB`**（`22,286,336 B`），`aicsiy-raw.dll` 为 **`6.17 MiB`**（`6,471,168 B`），`aicsiy-thumb.dll` 为 **`4.65 MiB`**（`4,873,216 B`）。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[性能基准与像素对比](PERFORMANCE.zh-CN.md)
+Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。Windows x64 便携版 ZIP 内各文件的大小（`v1.5.1`）：`aicsiy.exe` 为 **`21.25 MiB`**（`22,286,336 B`），`aicsiy-raw.dll` 为 **`6.71 MiB`**（`7,036,416 B`），`aicsiy-thumb.dll` 为 **`5.00 MiB`**（`5,238,784 B`）。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[性能基准与像素对比](PERFORMANCE.zh-CN.md)
 
 ## 性能设计、安全加固与零 CGO 多平台集成
 
@@ -91,7 +91,7 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11
 | **解码、UI 与应用热路径** | `internal/decoder/`、`internal/app/`、`internal/ui/` | 零缓冲池反向 4 像素展开 `expandWIC24Rows`（保持 `cbStride=stride` 与分条取消）、直通 8bpp 灰度 WIC 分条（`copyWIC8GrayStripToRGBAOriented`，`o=1..8`）、SWAR 双缓冲 `copyAndDownsampleWICFitRGBA`（`4 MiB` 上限）与流式进位 `copyAndDownsampleWICThumbStriped`、惰性 128 KiB `alphaPremulLin14` 查找表与倒数表加速 `halveSharpRGBAWithMode`、纯整数 `*image.YCbCr` `MakePreview`、并行 `upsampleEXRPlane`、消除重复 `DecodeConfig`、O(1) 预计算 `ShortcutAliasesFor`、ASCII 快速 `FilterWithKind`/`fuzzyMatch` + `fastDisplayName` 以及零分配 `historyEditCount()`。 |
 | **材质预算（常驻零磨砂）** | `internal/ui/glass_budget_test.go` | 欢迎页、看图常驻停靠栏与胶片带均采用干净实色/系统 Mica 材质，执行 **`0` 次磨砂绘制**（Fit/放大切换零跳变）；`fluentAcrylic` 仅用于菜单、弹层、命令面板、轻提示与纯画布悬浮 HUD（开启「减少透明度」时完全禁用）。 |
 | **RAW ABI v4 与跨平台 `purego`** | `tools/winraw`（`aicsiy-raw.dll` / `libaicsiy_raw.{dylib,so}`） | ABI v4 支持句柄复用（半尺寸与全分辨率共享解包）、原子取消令牌（`-100`）、L2 分块 AVX2 **RCD** 与富士 **X-Trans Markesteijn**（1/3-pass）去马赛克、DNG `OpcodeList2` 暗角矫正、`ProfileHueSatMapData1/2`、`ProfileToneCurve`、Display P3 / Adobe RGB 直出与可选 5×5 YCbCr 色度降噪；macOS / Linux 通过 `purego` 零 CGO 加载 |
-| **`winthumb` 流式与条件注册** | `tools/winthumb`（`aicsiy-thumb.dll`，`4.65 MiB`） | `ComStreamReader`（`AgileReference<IStream>` + STA 回退）直接按需 `Read + Seek`，消除 64 MiB 整文件内存缓冲；内置纯 Rust DDS **BC1–BC7 / BC6H** 解码、9 种相机 **RAW** 内嵌预览，以及 Win10 / LTSC 缺失系统解码器时对 `.webp` / `.heic` / `.avif` / `.jxl` 的条件注册（含真实 COM/WIC 空壳探测、死 CLSID 覆盖、`IInitializeWithFile` 与 `AppContainer (RX)` ACL 配置） |
+| **`winthumb` 流式与条件注册** | `tools/winthumb`（`aicsiy-thumb.dll`，`5.00 MiB`） | `ComStreamReader`（`AgileReference<IStream>` + STA 回退）直接按需 `Read + Seek`，消除 64 MiB 整文件内存缓冲；内置纯 Rust DDS **BC1–BC7 / BC6H** 解码、9 种相机 **RAW** 内嵌预览，以及 Win10 / LTSC 缺失系统解码器时对 `.webp` / `.heic` / `.avif` / `.jxl` 的条件注册（含真实 COM/WIC 空壳探测、死 CLSID 覆盖、`IInitializeWithFile` 与 `AppContainer (RX)` ACL 配置） |
 | **多平台实时 ICC 与 GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** 按用户/系统级查询 + `WM_DISPLAYCHANGE` 实时监听、macOS `purego` CoreGraphics、Linux `purego` X11 `_ICC_PROFILE` + `colord` 回退；`radiance` 补全 ICC v4 `mAB`/`mBA`/`mpet` 浮点管线；按需启用的 GPU 显示器 ICC 3D LUT（`SetDisplayICCLUT`）并与 `ThumbStore` ICC 代际联动 |
 | **零锁目录监听与排序** | `SHChangeNotifyRegister` + `LCMapStringEx` + 惰性 LRU `ThumbStore` | 本地固定盘/内存盘走零句柄占用 Shell 推送通知（跳过 UNC/SMB 网盘）；`LCMapStringEx` 预计算排序键把 `O(N log N)` 次 Win32 调用变为纯 Go `bytes.Compare`；`ThumbStore` 原子时间戳惰性 LRU；云占位缩略图使用独立 `IShellItemImageFactory` STA 池加目录超时熔断器（3 次超时冷却 30s） |
 | **macOS / Linux 本地补丁** | `patches/mygo-hdr.patch` | 除 Windows D3D11 FP16 HDR（离 HDR 20s 回退 8 位 SDR + TDR/休眠/RDP 自动恢复）、`IDXGIDevice3::Trim()`、内嵌 DXBC 与 `WM_QUERYENDSESSION` 外，新增 macOS Metal 与 Linux OpenGL 的 16-bit UNORM/FP16 纹理、GLSL/MSL 硬件线性采样、可驱逐纹理回收、`SVG.ImageRegion` 及 Linux `areaRenderer.Idle()` / `Trim()` |
@@ -107,7 +107,7 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11
 # Windows 纯 Go 完整发行编译（21.25 MiB，启用原生 FP16 HDR 与 6 套预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# 可选：构建纯 Rust 扩展 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB，仅依赖 OS/UCRT）
+# 可选：构建纯 Rust 扩展 DLL（Windows x64 便携包内的 aicsiy-raw.dll 6.71 MiB 与 aicsiy-thumb.dll 5.00 MiB，仅依赖 OS/UCRT）
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch amd64
 
 # Windows ARM64 主程序与可选 ARM64 扩展 DLL（自包含 gnullvm 或 MSVC）

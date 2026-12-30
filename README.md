@@ -100,7 +100,7 @@ Built with **Go 1.27+** (`CGO_ENABLED=0`) and [`egoist/mygo`](https://github.com
 # Windows Pure-Go release build (21.25 MiB)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Optional pure-Rust extension DLLs (aicsiy-raw.dll 6.17 MiB + aicsiy-thumb.dll 4.65 MiB)
+# Optional pure-Rust extension DLLs (Windows x64 portable ZIP, aicsiy-raw.dll 6.71 MiB + aicsiy-thumb.dll 5.00 MiB)
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # Static analysis and test suite
