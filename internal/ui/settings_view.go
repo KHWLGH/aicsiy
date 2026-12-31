@@ -780,25 +780,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW
 					myui.Row(c.Key("set-bg-swatch-row")).FillWidth().Gap(9).Children(func() {
 						for _, opt := range themeOpts {
 							opt := opt
-							active := st.ThemeMode == opt.mode
-							card := myui.Column(c.Key(opt.key)).
-								Grow(1).Basis(0).MinWidth(0).
-								Padding(settingsSwatchCardPad, settingsSwatchCardPad, 6, settingsSwatchCardPad).Gap(5).
-								AlignItems(myui.Center).
-								Radius(settingsSwatchCardRad).
-								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
-								Cursor(myui.CursorPointer).
-								Label(opt.label)
-							hov := card.Hovered()
-							if active {
-								card.Background(ColorSurfaceSubtle).Border(1.5, ColorAccentCyan)
-							} else if hov {
-								card.Background(ColorChromeHoverBg).Border(1, ColorControlHoverBorder)
-							} else {
-								card.Background(ColorSurfaceSubtle).Border(1, ColorHairline)
-							}
-
-							card.Children(func() {
+							clicked := settingsSwatch(c, opt.key, opt.label, st.ThemeMode == opt.mode, func() {
 								preview := myui.Box(c).FillWidth().Height(42).Radius(settingsSwatchPrevRad)
 								preview.Draw(func(p *myui.Painter, r myui.Rect) {
 									p.Clip(r, settingsSwatchPrevRad, func() {
@@ -833,19 +815,8 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW
 									})
 									p.Stroke(r, ColorControlBorder, settingsSwatchPrevRad, 0.75)
 								})
-
-								lblCol := ColorTextSecondary
-								lblWeight := 500
-								if active {
-									lblCol = ColorTextPrimary
-									lblWeight = 600
-								} else if hov {
-									lblCol = ColorTextPrimary
-								}
-								myui.Text(c, opt.label).FontSize(11.5).FontWeight(lblWeight).TextColor(lblCol).SingleLine()
 							})
-
-							if card.Clicked() {
+							if clicked {
 								st.SetThemeMode(opt.mode)
 							}
 						}
@@ -1075,6 +1046,8 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW
 			})
 		})
 	})
+
+	a.buildPhotoSettings(c, segStdW, bodyInnerW)
 }
 
 func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW, bodyInnerW float32) {
@@ -1185,17 +1158,23 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW, bodyInnerW fl
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecBrowseSlide)
 		settingsGroup(c, "set-grp-browse-slide", incContrast, func() {
-			settingsControlRow(c, "set-wheel", tr.SetWheelTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, []settingsSegOption{
-					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {
-						st.Settings.WheelMode = app.WheelZoom
-						st.PersistSettings()
-					}},
-					{key: "wh-opt-nav", label: tr.WheelOptNav, active: st.Settings.WheelMode == app.WheelNavigate, onTap: func() {
-						st.Settings.WheelMode = app.WheelNavigate
-						st.PersistSettings()
-					}},
-				})
+			wheelOpt := func(key, label string, mode app.WheelBehavior) settingsSegOption {
+				return settingsSegOption{key: key, label: label, active: st.Settings.WheelMode == mode, onTap: func() {
+					st.Settings.WheelMode = mode
+					st.PersistSettings()
+				}}
+			}
+			wheelOpts := []settingsSegOption{
+				wheelOpt("wh-opt-zoom", tr.WheelOptZoom, app.WheelZoom),
+				wheelOpt("wh-opt-nav", tr.WheelOptNav, app.WheelNavigate),
+				wheelOpt("wh-opt-pan", tr.WheelOptPan, app.WheelPan),
+			}
+			wheelW := segStdW
+			if settingsSegShouldStack(c, bodyInnerW, wheelW, wheelOpts) {
+				wheelW = 0
+			}
+			settingsControlRowSub(c, "set-wheel", tr.SetWheelTitle, formatPlatformShortcutText(tr.SetWheelSub), wheelW == 0, func() {
+				settingsSegBar(c, wheelW, wheelOpts)
 			})
 			settingsDivider(c)
 			settingsToggleRow(c, "set-loop-nav", tr.SetLoopNavTitle, st.Settings.LoopNavigation, func() {
@@ -2354,6 +2333,32 @@ func settingsSectionLabel(c *myui.Context, title string) {
 	myui.Text(c, title).Padding(0, 0, 2, 2).FontSize(12.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
 }
 
+func settingsSwatch(c *myui.Context, key, label string, active bool, preview func()) bool {
+	card := myui.Column(c.Key(key)).
+		Grow(1).Basis(0).MinWidth(0).
+		Padding(settingsSwatchCardPad, settingsSwatchCardPad, 6, settingsSwatchCardPad).Gap(5).
+		AlignItems(myui.Center).
+		Radius(settingsSwatchCardRad).
+		Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+		Cursor(myui.CursorPointer).
+		Label(label)
+	color, weight := ColorTextSecondary, 500
+	if active {
+		card.Background(ColorSurfaceSubtle).Border(1.5, ColorAccentCyan)
+		color, weight = ColorTextPrimary, 600
+	} else if card.Hovered() {
+		card.Background(ColorChromeHoverBg).Border(1, ColorControlHoverBorder)
+		color = ColorTextPrimary
+	} else {
+		card.Background(ColorSurfaceSubtle).Border(1, ColorHairline)
+	}
+	card.Children(func() {
+		preview()
+		myui.Text(c, label).FontSize(11.5).FontWeight(weight).TextColor(color).SingleLine()
+	})
+	return card.Clicked()
+}
+
 // settingsGroup implements authentic Windows 11 Fluent 2 SettingsCard container:
 // translucent WinUI 3 CardBackgroundFillColorDefault that naturally inherits window Mica tint.
 func settingsGroup(c *myui.Context, key string, increaseContrast bool, content func()) {
@@ -2631,7 +2636,8 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 
 var settingsSliderResetHold sync.Map
 
-func (a *AppUI) settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string, onChange func(float64)) {
+func (a *AppUI) settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string, onChange func(float64)) myui.Element {
+	var readout myui.Element
 	prev := *val
 	myui.Row(c.Key(rowKey)).FillWidth().Height(52).Padding(0, settingsRowPadX).Gap(16).AlignItems(myui.Center).Children(func() {
 		myui.Row(c).MinWidth(96).Shrink(0).AlignItems(myui.Center).Children(func() {
@@ -2713,11 +2719,13 @@ func (a *AppUI) settingsSliderRow(c *myui.Context, rowKey, sliderKey, title stri
 		if hot {
 			readoutCol = ColorTextPrimary
 		}
-		myui.Row(c).Width(42).Shrink(0).Justify(myui.End).AlignItems(myui.Center).Children(func() {
+		readout = myui.Row(c.Key(sliderKey+"-readout")).Width(42).Shrink(0).Justify(myui.End).AlignItems(myui.Center)
+		readout.Children(func() {
 			myui.Text(c, fmtReadout(*val)).
 				FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(readoutCol).NoWrap().Shrink(0)
 		})
 	})
+	return readout
 }
 
 func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggle func()) {

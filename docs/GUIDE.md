@@ -30,7 +30,7 @@
 <p align="center">
   <img src="screenshots/en/viewer-light.webp" alt="Viewer in Light Theme" width="100%" />
   <br />
-  <sub><strong>Viewer (Light Theme, cycle with <code>B</code>)</strong> — Light background, rounded window frames, and high-contrast controls.</sub>
+  <sub><strong>Viewer (Light Theme, cycle with <code>B</code>)</strong> — Both examples use the <a href="#photo-appearance">Floating preset</a> with 16 px corners and a standard shadow.</sub>
 </p>
 
 - **Top Bar**: File name on the left (click to open **Command Palette** `Ctrl+K`; dot indicates unsaved edits; paired with index/total count and HDR badge), centered workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Dual Compare (`C`)**, **Inspector (`I`)**, **Settings (`Ctrl+,`)** (with a dot when an update is available), **Pin Always On Top (`P`)**, and native window controls on the right.
@@ -42,7 +42,17 @@
   - **Dual-Page Reading (`3`)**: Cycles `Single Page`, `Dual Page (L → R)`, and `Dual Page (Manga R → L)`, automatically showing wide double-page spreads solo.
   - **Eyedropper & Pixel Ruler (`Shift+I`)**: Switch cleanly from a **bottom-center** floating toolbar (keeping the top bar unobstructed and visible above the bottom dock and filmstrip) between **Eyedropper** (`11×11` magnifier, 2-line color readout, clickable `HEX | RGB | HSL`, 1px/10px arrow-key nudge, `Enter`/click copy) and **Pixel Ruler** (unobstructed canvas with no loupe, `Shift` 0°/45°/90° snap, draggable endpoints, click-to-copy distance badge, `Clear`/`Backspace`/`Delete`). Both support smooth Space/middle-drag pan, scroll zoom, and right-click exit.
   - **System OCR & QR Scanner**: Run **Recognize Text (OCR)** (native Windows OCR, macOS Apple Vision with `tesseract` fallback, and Linux `tesseract` preferring Chinese/English, with Copy All) or **Scan QR Code** (built-in decoder for Versions 1–10 with rotation, perspective, and inverted-code support, Copy, and Open Link) via Context Menu or Command Palette (`Ctrl+K`).
-  - **Viewing Aids**: **Fit Width (`2`)** for long vertical images with wheel scroll, **Lock Zoom & Pan (`L`)** across image switches, **Pixelated Crisp Zoom (`Z`)**, and **Light/Dark Transparency Grid (`Shift+G`)**.
+  - **Viewing Aids**: **Lock Zoom & Pan (`L`)** across image switches, **Pixelated Crisp Zoom (`Z`)**, and **Light/Dark Transparency Grid (`Shift+G`)**.
+
+#### Scroll Wheel
+
+For standard mouse wheel input, choose **Zoom** (default, centered on the cursor), **Switch Image** (previous or next), or **Pan** in **Settings → Viewing → Scroll Wheel**.
+
+![Viewing settings with Pan selected for the scroll wheel](screenshots/en/scroll-wheel.webp)
+
+- In all three modes, use `Shift+Wheel` or a horizontal wheel to pan sideways across wide images. Use `Ctrl+Wheel` to zoom at the cursor and `Alt+Wheel` to fine-tune the zoom level.
+- **Pan** scrolls vertically whenever the image is taller than the canvas. It scrolls horizontally only when the image is wider and its full height fits. If both dimensions exceed the canvas, use `Shift+Wheel` to scroll sideways. Panning stops at the edges and has no effect when the whole image fits.
+- **Fit Width** (`2`) lets you scroll vertically through long screenshots. **Fit Height** (bottom zoom menu) lets you scroll horizontally across panoramas. Both override the plain wheel setting.
 
 ### Dual Compare
 
@@ -160,11 +170,29 @@ Press **`E`** to switch in place to **Adjust**, **Crop (`C`)**, and **Annotate (
 | Category | Key Options |
 | :--- | :--- |
 | **General** | Language (`System Auto`, `简体中文`, `繁體中文`, `English`, `日本語`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, **`Low Resource Mode`**, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip status, custom extractor path, cache quota `128M–1G`, filename encoding), **RAW Engine**, **Explorer Thumbnail Extension** (Windows-only per-extension toggle for PSD/EXR/DDS/TGA/QOI/KRA/SVG, RAW previews, and automatic handling of WebP/HEIC/AVIF/JXL on Win10/LTSC when system codecs are absent), **Open With / `.desktop` Registration**, **Default Apps** |
-| **Appearance** | Theme (`Follow System`, `Dark`, `Light` preview cards), **Interface Scale** (`90/100/110/125/150%` presets + `75%–200%` custom input, independent of canvas pixel zoom), **Accent Color** (`Follow System` / `Custom`), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
-| **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom` (`Fit Stage` / **`Fit Width`** / `Actual 1:1`), `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`), **`Shuffle Slideshow Order`**, **`Auto Pure Canvas in Slideshow`**, **`GPS Map Provider`** |
+| **Appearance** | Theme (`Follow System`, `Dark`, `Light` preview cards), **Interface Scale** (`90/100/110/125/150%` presets + `75%–200%` custom input, independent of canvas pixel zoom), **Accent Color** (`Follow System` / `Custom`), [Photo Appearance](#photo-appearance), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
+| **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom` (`Fit Stage` / **`Fit Width`** / `Actual 1:1`), `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, [Scroll Wheel](#scroll-wheel), `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`), **`Shuffle Slideshow Order`**, **`Auto Pure Canvas in Slideshow`**, **`GPS Map Provider`** |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossy VP8 below 100% and lossless VP8L at 100% / lossless), `Auto-save local edit drafts`, `Keep EXIF Metadata` |
 | **Shortcuts** | Search filter, key recording, automatic conflict unbinding, per-row Reset/Unbind, plus collapsible **Secondary Keys** toggle and override indicators (60 core actions editable in the UI + 12 Annotate tool keys customizable via `settings.json` `ann_tool_*`, **72 total**; plus 13 built-in secondary shortcuts) |
 | **About** | Version & GitHub links, **Software Updates** (manual check, opt-in 24h auto-check off by default, pre-release channel, **direct official GitHub Releases HTTPS downloads** with resume, release notes preview, strict SHA-256 verification that aborts on mismatch, confirmed portable replace with rollback, unsaved-edit check before installer launch, automatic `updates/` cleanup, and skip version), complete supported format list, and diagnostics |
+
+#### Photo Appearance
+
+In **Settings → Appearance → Photo Appearance**, choose a preset or adjust **Corner Radius** (`0–32 px`), **Shadow** (Off, Subtle, Standard, Strong), and **Subtle Outline** independently. The viewer limits the radius on small images.
+
+![Floating preset, live preview and individual photo appearance controls](screenshots/en/photo-appearance.webp)
+
+| Preset | Corner Radius | Shadow | Subtle Outline |
+| :--- | ---: | :--- | :--- |
+| Original (default) | 0 px | Standard (original shadow) | On |
+| Soft | 8 px | Subtle | On |
+| Floating | 16 px | Standard | On |
+
+Drag the radius slider to see the change in **Live Preview**. Double-click the radius value to set it to zero. **Reset Style** restores the Original preset.
+
+The viewer shows these effects when the whole image fits, including in fullscreen and slideshows. Rounded corners, shadows, and outlines also work with **Pixelated Crisp Zoom (`Z`)** enabled. The viewer hides them when you zoom beyond the canvas or use Fit Width, Fit Height, Pure Canvas, Dual-Page Reading, Dual Compare, editing tools, Eyedropper, or Pixel Ruler.
+
+These effects apply only to the canvas. They never alter the original or appear in clipboard copies, saved images, or exports.
 
 #### Low Resource Mode
 
@@ -342,8 +370,15 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 | **`Ctrl+Click` Filmstrip Thumb** | Enter Dual Compare with current image (A) and clicked thumbnail (B) |
 | **`Ctrl+Click` / `Shift+Click`** (Gallery) | Multi-select individual items or ranges for batch ops or Dual Compare |
 | **Eyedropper / Ruler** (`Shift+I`) | Click/`Enter` to copy color (arrow keys nudge `1px`/`10px`); Ruler drag with `Shift` 0°/45°/90° snap, drag endpoints, click badge to copy, right-click exits |
-| **Wheel / Trackpad Pinch** | Cursor-anchored zoom (vertical scroll in **Fit Width `2`**; adjusts radius in **Spot Heal**; switchable to navigation in Settings) |
-| **Two-Finger Horizontal Swipe** | Next / previous image navigation |
+| **Wheel** (viewer) | Zoom at the cursor (default), switch images, or pan according to the [Scroll Wheel](#scroll-wheel) setting |
+| **Wheel** in **Fit Width** (`2`) / **Fit Height** | Scroll vertically in Fit Width and horizontally in Fit Height |
+| **`Shift+Wheel`** or **horizontal mouse wheel** | Pan horizontally in all three wheel modes when the image is wider than the canvas |
+| **`Ctrl+Wheel`** | Zoom at the cursor, including in Fit Width and Fit Height |
+| **`Alt+Wheel`** | Fine-tune zoom at the cursor |
+| **Two-finger scroll** (trackpad) | Pan in any direction when zoomed in. In Fit to Window (`0`), swipe horizontally over the image to switch images |
+| **Pinch** (supported trackpads) | Zoom in or out |
+| **Wheel** (Dual Compare) | Targets the pane under the cursor, or the focused image in Split Curtain and Pixel Diff Heatmap. Press `K` to toggle synchronized zoom and pan |
+| **Wheel** (Spot Heal) | Adjust the brush radius |
 | **Left / Middle / Right Drag** | Pan when zoomed (`Space + Drag` inside Annotate) |
 | **Double-Click Canvas** | Toggle cursor-centered `Fit Stage ↔ Actual 1:1` |
 | **Drag Header Filename** | Native drag-out with thumbnail preview into Explorer or other apps (Windows) |

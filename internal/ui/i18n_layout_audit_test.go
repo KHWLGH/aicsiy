@@ -297,6 +297,7 @@ func buildSettingsSegSpecsForScreen(screen string, tr *i18n.Strings, activeNames
 		labels = []segItem{
 			{tr.AccentOptSystem, 8}, {tr.AccentOptCustom, 8},
 			{tr.AlphaToneDark, 8}, {tr.AlphaToneLight, 8},
+			{tr.PhotoShadowOff, 8}, {tr.PhotoShadowSoft, 8}, {tr.PhotoShadowStandard, 8}, {tr.PhotoShadowStrong, 8},
 		}
 		for _, preset := range app.UIScalePresets {
 			labels = append(labels, segItem{fmt.Sprintf("%d%%", preset), 6})
@@ -305,7 +306,7 @@ func buildSettingsSegSpecsForScreen(screen string, tr *i18n.Strings, activeNames
 		labels = []segItem{
 			{tr.OpenViewStandard, 8}, {tr.OpenViewPureCanvas, 8},
 			{tr.DefZoomFit, 8}, {tr.DefZoomFitWidth, 8}, {tr.DefZoomActual, 8},
-			{tr.WheelOptZoom, 8}, {tr.WheelOptNav, 8},
+			{tr.WheelOptZoom, 8}, {tr.WheelOptNav, 8}, {tr.WheelOptPan, 8},
 			{tr.MapProviderOSM, 8}, {tr.MapProviderGoogle, 8}, {tr.MapProviderAMap, 8},
 		}
 	case screen == "Modal:Wallpaper":
@@ -1131,13 +1132,15 @@ func TestI18nLayoutAudit(t *testing.T) {
 							}
 							recordSeg("ui-scale", auditSettingsSegBarDirect(t, tt, mh, ac, tab.name+suffix,
 								uiScaleLabels, "100%", 6, settingsSegTrackPad, win, false))
+							recordSeg("photo-shadow", auditSettingsSegBarDirect(t, tt, mh, ac, tab.name+suffix,
+								[]string{tr.PhotoShadowOff, tr.PhotoShadowSoft, tr.PhotoShadowStandard, tr.PhotoShadowStrong}, tr.PhotoShadowStandard, 8, settingsSegTrackPad, win, false))
 						case app.SettingsViewing:
 							recordSeg("open-view", auditSettingsSegBarDirect(t, tt, mh, ac, tab.name+suffix,
 								[]string{tr.OpenViewStandard, tr.OpenViewPureCanvas}, tr.OpenViewStandard, 8, settingsSegTrackPad, win, false))
 							recordSeg("def-zoom", auditSettingsSegBarDirect(t, tt, mh, ac, tab.name+suffix,
 								[]string{tr.DefZoomFit, tr.DefZoomFitWidth, tr.DefZoomActual}, tr.DefZoomFit, 8, settingsSegTrackPad, win, false))
 							recordSeg("wheel", auditSettingsSegBarDirect(t, tt, mh, ac, tab.name+suffix,
-								[]string{tr.WheelOptZoom, tr.WheelOptNav}, tr.WheelOptZoom, 8, settingsSegTrackPad, win, false))
+								[]string{tr.WheelOptZoom, tr.WheelOptNav, tr.WheelOptPan}, tr.WheelOptZoom, 8, settingsSegTrackPad, win, false))
 							okMap := auditSettingsSegBarDirect(t, tt, mh, ac, tab.name+suffix,
 								[]string{tr.MapProviderOSM, tr.MapProviderGoogle, tr.MapProviderAMap}, tr.MapProviderAMap, 8, settingsSegTrackPad, win, true)
 							if okMap && !seenSegs["map-provider"] {
@@ -1170,7 +1173,7 @@ func TestI18nLayoutAudit(t *testing.T) {
 					case app.SettingsGeneral:
 						wantSegs = []string{"open-target", "arc-quota"}
 					case app.SettingsAppearance:
-						wantSegs = []string{"accent-mode", "alpha-tone", "ui-scale"}
+						wantSegs = []string{"accent-mode", "alpha-tone", "ui-scale", "photo-shadow"}
 					case app.SettingsViewing:
 						wantSegs = []string{"open-view", "def-zoom", "wheel", "map-provider"}
 					}

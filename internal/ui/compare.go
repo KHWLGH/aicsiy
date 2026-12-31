@@ -378,9 +378,6 @@ func (a *AppUI) drawCompareSlotImage(
 	}
 
 	p.Clip(clipRect, 0, func() {
-		if !roaming && !st.PureCanvas && st.Compare.Layout == app.CompareSideBySide {
-			p.Shadow(dst, 1, 0, 6, 22, 0, ColorPhotoShadow)
-		}
 		if showAlphaGrid {
 			a.drawInBoundsAlphaGrid(p, dst)
 		}
@@ -798,60 +795,10 @@ func (a *AppUI) handleComparePaneInput(ev myui.InputEvent, slot app.CompareSlot,
 		}
 		return true
 	case myui.InputScroll:
-		a.wakeChrome()
-		ev = a.normalizeScroll(ev)
-		ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
-		altHeld := ev.Mods&myui.Alt != 0
-		if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate {
-			st.SetCompareFocus(slot)
-			if ev.DY > 0 || ev.DX > 0 {
-				st.StepCompareFocused(+1)
-			} else if ev.DY < 0 || ev.DX < 0 {
-				st.StepCompareFocused(-1)
-			}
-			return true
-		}
-		if imgW <= 0 || imgH <= 0 {
-			return false
-		}
-		if !ev.Precise || ctrlHeld || altHeld {
-			a.noteInteractiveGesture(ev.Time)
-			if ev.Mods&myui.Alt != 0 {
-				cur := vp.EffectiveScale(paneW, paneH, imgW, imgH, insets)
-				steps := float64(ev.DY)
-				if !ev.Precise {
-					if ev.DY < 0 {
-						steps = -1
-					} else {
-						steps = 1
-					}
-				} else {
-					steps = clampF64(steps/12.0, -4, 4)
-				}
-				vp.SetScaleContinuous(ev.X, ev.Y, paneW, paneH, imgW, imgH, cur*float32(math.Pow(1.015, -steps)), false, insets)
-			} else if ev.Precise {
-				cur := vp.EffectiveScale(paneW, paneH, imgW, imgH, insets)
-				vp.SetScaleContinuous(ev.X, ev.Y, paneW, paneH, imgW, imgH, cur*float32(math.Pow(1.012, clampF64(float64(-ev.DY), -40, 40))), true, insets)
-			} else {
-				var factor float32 = 1.0
-				if ev.DY < 0 {
-					factor = 1.14
-				} else if ev.DY > 0 {
-					factor = 1.0 / 1.14
-				}
-				if factor != 1.0 {
-					vp.ZoomAt(ev.X, ev.Y, paneW, paneH, imgW, imgH, factor, insets)
-				}
-			}
-			a.syncComparePartner(slot, paneW, paneH, insets)
-			return true
-		}
-		if !vp.FitMode {
-			a.noteInteractiveGesture(ev.Time)
-			vp.Pan(-ev.DX, -ev.DY, paneW, paneH, imgW, imgH, insets)
-			a.syncComparePartner(slot, paneW, paneH, insets)
-		}
-		return true
+		return a.handleViewportScroll(ev, wheelPane{
+			vp: vp, slot: slot, width: paneW, height: paneH,
+			imgW: imgW, imgH: imgH, insets: insets,
+		}, false)
 	}
 	return false
 }

@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [6 Precompiled Shaders](#six-precompiled-shaders--binary-slimming) · [Performance & Hardening](#performance-security--zero-cgo-multi-os-integration) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The stripped Windows x64 executable (`v1.5.1`) is **`21.25 MiB`** (`22,286,336 B`, vs `21.24 MiB` in `v1.5.0`), with optional pure-Rust native libraries (`aicsiy-raw.dll` **`6.71 MiB`** / `7,036,416 B`, `aicsiy-thumb.dll` **`5.00 MiB`** / `5,238,784 B`) loaded dynamically via `syscall` / `purego` / COM.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The stripped Windows x64 executable (`v1.5.2`) is **`21.31 MiB`** (`22,342,144 B`, up from `21.25 MiB` in `v1.5.1`). It runs standalone and loads optional Rust libraries dynamically via `syscall` / `purego` / COM.
 
 ## Tech Stack
 
@@ -41,7 +41,7 @@ aicsiy/
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
 │   ├── PERFORMANCE.md         # English desktop performance & visual benchmark report
 │   ├── PERFORMANCE.zh-CN.md   # Simplified Chinese desktop performance & visual benchmark report
-│   └── screenshots/           # 21 headless Direct3D 11 GPU 1440×900 WebP screenshots
+│   └── screenshots/           # 25 headless 1440×900 WebP screenshots
 ├── internal/
 │   ├── app/                   # State machine (LowResourceMode, SetMemoryLimitHook, SetBackgroundPaused, folder-switch pageDims reset), async folder playlist (LCMapStringEx, ASCII-fast fuzzyMatch), filter syntax, Dual Compare, dir watcher (watcher.go, pause-aware fallback polling), settings & 72 shortcuts (O(1) ShortcutAliasesFor)
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 2-level nested.go + CJK encoding.go + 7z/NanaZip CLI + AES-256-GCM spill cache)
@@ -79,7 +79,9 @@ Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
 | **`compareDiff`** | `internal/ui` | Zero-extra-VRAM GPU pixel difference heatmap shader sampling both Compare slots directly with independent rotation/flip/crop transforms to output `\|A - B\| × Gain` thermal heatmaps or raw RGB diffs |
 
-Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. File sizes in the Windows x64 portable ZIP (`v1.5.1`): `aicsiy.exe` is **`21.25 MiB`** (`22,286,336 B`), `aicsiy-raw.dll` is **`6.71 MiB`** (`7,036,416 B`), and `aicsiy-thumb.dll` is **`5.00 MiB`** (`5,238,784 B`). Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Benchmarks and pixel comparison results](PERFORMANCE.md)
+Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Benchmarks and pixel comparison results](PERFORMANCE.md)
+
+The local `v1.5.2` Windows x64 portable ZIP contains `aicsiy.exe` (`22,342,144 B`), `aicsiy-raw.dll` (`6,471,168 B`) and `aicsiy-thumb.dll` (`4,873,216 B`). This build uses Rust's `x86_64-pc-windows-gnullvm` target. GitHub Actions uses MSVC, so DLL sizes may differ.
 
 ## Performance, Security & Zero-CGO Multi-OS Integration
 
@@ -91,7 +93,7 @@ Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-c
 | **Decoder, UI & App Hotpaths** | `internal/decoder/`, `internal/app/`, `internal/ui/` | Zero-pool backward 4-pixel-unrolled `expandWIC24Rows` (packed-free `cbStride=stride`, per-strip cancel), direct `wicPix8bppGray` strip expansion (`copyWIC8GrayStripToRGBAOriented`, `o=1..8`), SWAR double-buffered `copyAndDownsampleWICFitRGBA` (`4 MiB` cap) and streaming-carry `copyAndDownsampleWICThumbStriped`, lazy 128 KiB `alphaPremulLin14` LUT + reciprocal tables in `halveSharpRGBAWithMode`, integer `*image.YCbCr` fast path in `MakePreview`, parallel `upsampleEXRPlane`, duplicate-`DecodeConfig` removal, O(1) precomputed `ShortcutAliasesFor`, ASCII-fast `FilterWithKind`/`fuzzyMatch` + `fastDisplayName`, and zero-alloc `historyEditCount()`. |
 | **Material Budget (Zero Persistent Blur)** | `internal/ui/glass_budget_test.go` | Persistent Welcome/Inspect chrome and docked filmstrip use clean solid/native OS Mica surfaces with **`0` frosted-glass draws** (zero Fit/Zoom jumping). `fluentAcrylic` runs only on transient menus, popovers, command palette, toasts & floating Pure Canvas HUD (disabled under `ReduceTransparency`). |
 | **RAW ABI v4 & Cross-Platform `purego`** | `tools/winraw` (`aicsiy-raw.dll` / `libaicsiy_raw.{dylib,so}`) | ABI v4 provides handle reuse (half-size & full-res share unpack), atomic cancellation (`-100`), L2-tiled AVX2 **RCD** & Fujifilm **X-Trans Markesteijn** (1/3-pass) demosaicing, DNG `OpcodeList2` GainMap lens shading, `ProfileHueSatMapData1/2`, `ProfileToneCurve`, Display P3 / Adobe RGB output & optional 5×5 YCbCr chroma denoise; loaded via zero-CGO `purego` on macOS and Linux |
-| **`winthumb` Streaming & Conditional Registration** | `tools/winthumb` (`aicsiy-thumb.dll`, `5.00 MiB`) | `ComStreamReader` (`AgileReference<IStream>` + STA fallback) operates via on-demand `Read + Seek`, eliminating 64 MiB eager full-file buffering; adds pure-Rust DDS **BC1–BC7 / BC6H** decoders, 9-format **Camera RAW** embedded preview extraction, and conditional Win10/LTSC registration for `.webp`, `.heic`, `.avif`, and `.jxl` when OS/Store decoders are absent (with live COM/WIC stub probing, orphaned CLSID recovery, `IInitializeWithFile` & `AppContainer (RX)` ACL) |
+| **`winthumb` Streaming & Conditional Registration** | `tools/winthumb` (`aicsiy-thumb.dll`) | `ComStreamReader` (`AgileReference<IStream>` + STA fallback) operates via on-demand `Read + Seek`, eliminating 64 MiB eager full-file buffering; adds pure-Rust DDS **BC1–BC7 / BC6H** decoders, 9-format **Camera RAW** embedded preview extraction, and conditional Win10/LTSC registration for `.webp`, `.heic`, `.avif`, and `.jxl` when OS/Store decoders are absent (with live COM/WIC stub probing, orphaned CLSID recovery, `IInitializeWithFile` & `AppContainer (RX)` ACL) |
 | **Multi-OS Display ICC & GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** per-user/system-wide queries + `WM_DISPLAYCHANGE` watcher, macOS `purego` CoreGraphics, Linux `purego` X11 `_ICC_PROFILE` + `colord` fallback; full ICC v4 `mAB`/`mBA`/`mpet` float pipelines; on-demand GPU Display ICC 3D LUT (`SetDisplayICCLUT`) synced with `ThumbStore` ICC generations |
 | **Zero-Lock Watching & Fast Sorting** | `SHChangeNotifyRegister` + `LCMapStringEx` + lazy-LRU `ThumbStore` | Zero-handle-lock Windows Shell push notifications on local fixed/RAM volumes (skipping UNC/SMB shares); `LCMapStringEx` precomputed binary sort keys turn `O(N log N)` Win32 syscalls into pure-Go `bytes.Compare`; atomic-tick lazy LRU in `ThumbStore`; isolated `IShellItemImageFactory` cloud-placeholder STA pool with per-directory circuit breaker (3 timeouts → 30s cooldown) |
 | **macOS & Linux Local Patches** | `patches/mygo-hdr.patch` | Alongside Windows D3D11 FP16 HDR (20s cooldown revert to 8-bit SDR + TDR/sleep-wake/RDP recovery), `IDXGIDevice3::Trim()`, embedded DXBC, and `WM_QUERYENDSESSION`, adds macOS Metal & Linux OpenGL 16-bit UNORM/FP16 textures, GLSL/MSL hardware linear sampling, evictable texture sweeps, `SVG.ImageRegion`, and Linux `areaRenderer.Idle()` / `Trim()` |
@@ -104,10 +106,10 @@ Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-c
 Requires **Go 1.27.4** (`CGO_ENABLED=0`) on Windows 10/11 x64 for full native support. *(Tip: `testdata/samples/` contains ~140 MiB of real high-resolution RAW/HDR test images; use `git clone --depth=1` for a faster checkout.)*
 
 ```powershell
-# Windows Pure-Go Release Build (21.25 MiB, FP16 HDR & 6 Precompiled Shaders)
+# Windows Pure-Go Release Build (21.31 MiB, FP16 HDR & 6 Precompiled Shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Optional pure-Rust extension DLLs (Windows x64 portable ZIP, aicsiy-raw.dll 6.71 MiB & aicsiy-thumb.dll 5.00 MiB, OS/UCRT-only imports)
+# Optional Windows x64 Rust extensions (aicsiy-raw.dll and aicsiy-thumb.dll)
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch amd64
 
 # Windows ARM64 binary + optional ARM64 extension DLLs (self-contained gnullvm or MSVC)
@@ -149,7 +151,7 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) renders 21 bilingual `2560×1600` screenshots (Dark & Light themes, including Dual-Image Compare) offscreen using Direct3D 11. It creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) captures 25 English and Chinese screenshots at `2560×1600`. Direct3D 11 renders 21 scenes offscreen, including both viewer themes with the Floating preset. MyGo's tester scrolls to Photo Appearance and Scroll Wheel and selects Floating and Pan for the four additional screenshots. The script creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
@@ -161,7 +163,7 @@ python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings','photo-appearance','scroll-wheel')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:

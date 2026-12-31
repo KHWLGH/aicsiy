@@ -539,6 +539,19 @@ type Strings struct {
 	SetSecAppWindow           string
 	SetSecFileSafety          string
 	SetSecAlphaBg             string
+	SetSecPhoto               string
+	PhotoPresetNative         string
+	PhotoPresetSoft           string
+	PhotoPresetFloating       string
+	PhotoPreview              string
+	SetPhotoRadiusTitle       string
+	SetPhotoShadowTitle       string
+	PhotoShadowOff            string
+	PhotoShadowSoft           string
+	PhotoShadowStandard       string
+	PhotoShadowStrong         string
+	SetPhotoRimTitle          string
+	PhotoResetBtn             string
 	SetSecAccessibility       string
 	SetSecUiChrome            string
 	SetSecZoomRender          string
@@ -643,8 +656,10 @@ type Strings struct {
 	BtnDisableShellThumb      string
 	SetRAWEngineTitle         string
 	SetWheelTitle             string
+	SetWheelSub               string
 	WheelOptZoom              string
 	WheelOptNav               string
+	WheelOptPan               string
 	SetOpenTargetTitle        string
 	OpenOptAsk                string
 	OpenOptReplace            string

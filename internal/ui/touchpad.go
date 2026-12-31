@@ -30,8 +30,7 @@ type TouchpadState struct {
 	settingsSliders map[string]*scrollAccum
 }
 
-// normalizeScroll marks whole-notch scroll events that arrive inside an ongoing touchpad gesture as
-// Precise, and remembers when the last touchpad event came.
+// normalizeScroll keeps momentum and whole-notch deltas in a touchpad gesture precise.
 func (a *AppUI) normalizeScroll(ev myui.InputEvent) myui.InputEvent {
 	if ev.Kind != myui.InputScroll {
 		return ev
@@ -40,7 +39,8 @@ func (a *AppUI) normalizeScroll(ev myui.InputEvent) myui.InputEvent {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if ev.Precise {
+	if ev.Precise || ev.Momentum {
+		ev.Precise = true
 		a.touchpad.lastPrecise = now
 		return ev
 	}
@@ -51,6 +51,20 @@ func (a *AppUI) normalizeScroll(ev myui.InputEvent) myui.InputEvent {
 		}
 	}
 	return ev
+}
+
+// At fit, only a deliberate horizontal two-finger swipe advances the playlist.
+func (a *AppUI) swipeStageAtFit(ev myui.InputEvent) {
+	if math.Abs(float64(ev.DX)) <= math.Abs(float64(ev.DY))*1.4 {
+		return
+	}
+	steps := a.touchpad.stageSwipe.Steps(ev, ev.DX, 85)
+	for ; steps > 0; steps-- {
+		a.State.StepDualPage(+1)
+	}
+	for ; steps < 0; steps++ {
+		a.State.StepDualPage(-1)
+	}
 }
 
 // dominantScroll returns the larger-magnitude axis of a scroll event, with horizontal deltas mapped

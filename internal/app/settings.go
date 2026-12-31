@@ -78,6 +78,19 @@ type WheelBehavior uint8
 const (
 	WheelZoom     WheelBehavior = iota // Figma cursor-anchored zoom (default)
 	WheelNavigate                      // Switch previous / next image in folder
+	WheelPan                           // Pan the image within the viewport
+)
+
+const MaxPhotoRadius = 32
+
+// PhotoShadowLevel selects the shadow drawn around a photo in the viewer.
+type PhotoShadowLevel int
+
+const (
+	PhotoShadowOff PhotoShadowLevel = iota
+	PhotoShadowSoft
+	PhotoShadowStandard
+	PhotoShadowStrong
 )
 
 // OpenTargetMode controls what happens when opening new image(s) while an image is already loaded.
@@ -120,7 +133,10 @@ type Settings struct {
 	UIScale            int           `json:"ui_scale,omitempty"`     // In-app UI scale percentage [75..200] (default 100 = match system DPI)
 	ReduceTransparency bool          `json:"reduce_transparency"`    // Accessibility: replaces translucent flyouts with solid surfaces
 	IncreaseContrast   bool          `json:"increase_contrast"`      // Accessibility: sharpens borders & hairlines
-	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
+	PhotoRadius        int              `json:"photo_radius"`        // Corner radius in DIPs [0..32]
+	PhotoShadow        PhotoShadowLevel `json:"photo_shadow"`
+	PhotoRim           bool             `json:"photo_rim"`           // Draw a subtle outline around the photo
+	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image, 2=Pan
 	OpenTarget         OpenTargetMode `json:"open_target"`          // 0=Ask, 1=Replace Current, 2=New Window
 	OpenView           OpenViewMode   `json:"open_view"`            // 0=Standard Viewing, 1=Pure Canvas
 	DefaultActual          bool           `json:"default_actual"`                 // false=Fit Safe Stage, true=1:1 Actual Pixels
@@ -200,6 +216,9 @@ func DefaultSettings() Settings {
 		UIScale:             DefaultUIScale,
 		ReduceTransparency:  false,
 		IncreaseContrast:    false,
+		PhotoRadius:         0,
+		PhotoShadow:         PhotoShadowStandard,
+		PhotoRim:            true,
 		WheelMode:           WheelZoom,
 		OpenTarget:          OpenAskEveryTime,
 		OpenView:            OpenViewStandard,
@@ -253,6 +272,10 @@ func (s *Settings) Sanitize() {
 		s.AccentColor = DefaultAccentHex
 	}
 	s.UIScale = ClampUIScale(s.UIScale)
+	s.PhotoRadius = min(max(s.PhotoRadius, 0), MaxPhotoRadius)
+	if s.PhotoShadow < PhotoShadowOff || s.PhotoShadow > PhotoShadowStrong {
+		s.PhotoShadow = PhotoShadowStandard
+	}
 	if !s.AlphaGridCustomized {
 		s.ShowAlphaGrid = true
 		s.AlphaGridCustomized = true
@@ -265,7 +288,7 @@ func (s *Settings) Sanitize() {
 		s.AutoHideChrome = true
 		s.AutoHideChromeCustomized = true
 	}
-	if s.WheelMode > WheelNavigate {
+	if s.WheelMode > WheelPan {
 		s.WheelMode = WheelZoom
 	}
 	if s.OpenTarget > OpenInNewWindow {

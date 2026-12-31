@@ -96,46 +96,50 @@ func parseZoomPercentInput(raw string) (float64, bool) {
 	return clampF64(v, float64(app.MinZoomScale)*100.0, float64(app.MaxZoomScale)*100.0), true
 }
 
-// handleCanvasWheelZoom applies cursor-anchored zoom for mouse wheel & trackpad scroll events.
+// Tool overlays that handle their own scroll gestures can request just the zoom step.
 func (a *AppUI) handleCanvasWheelZoom(ev myui.InputEvent, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
-	st := a.State
+	a.zoomViewportByWheel(ev, wheelPane{
+		vp: &a.State.Viewport, width: stageW, height: stageH,
+		imgW: imgW, imgH: imgH, insets: insets,
+	})
+}
+
+func (a *AppUI) zoomViewportByWheel(ev myui.InputEvent, pane wheelPane) bool {
+	vp, insets := pane.vp, pane.insets
+	stageW, stageH := pane.width, pane.height
+	imgW, imgH := pane.imgW, pane.imgH
 	if ev.DY == 0 || imgW <= 0 || imgH <= 0 {
-		return
+		return false
 	}
+	a.wheelPan = wheelPanAnimation{}
 	a.noteInteractiveGesture(ev.Time)
-	if ev.Mods&myui.Alt != 0 {
-		cur := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
-		steps := float64(ev.DY)
-		if !ev.Precise {
-			if ev.DY < 0 {
-				steps = -1
-			} else {
-				steps = 1
-			}
-		} else {
-			steps = clampF64(steps/12.0, -4, 4)
+	fine := ev.Mods&myui.Alt != 0
+	if fine {
+		cur := vp.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+		steps := math.Copysign(1, float64(ev.DY))
+		if ev.Precise {
+			steps = clampF64(float64(ev.DY)/12, -4, 4)
 		}
 		target := cur * float32(math.Pow(1.015, -steps))
-		st.Viewport.SetScaleContinuous(ev.X, ev.Y, stageW, stageH, imgW, imgH, target, false, insets)
-		return
-	}
-	if ev.Precise {
-		cur := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+		vp.SetScaleContinuous(ev.X, ev.Y, stageW, stageH, imgW, imgH, target, false, insets)
+	} else if ev.Precise {
+		cur := vp.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 		target := cur * float32(math.Pow(1.012, clampF64(float64(-ev.DY), -40, 40)))
-		st.Viewport.SetScaleContinuous(ev.X, ev.Y, stageW, stageH, imgW, imgH, target, true, insets)
-		a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
-		return
+		vp.SetScaleContinuous(ev.X, ev.Y, stageW, stageH, imgW, imgH, target, true, insets)
+	} else {
+		factor := float32(1.14)
+		if ev.DY > 0 {
+			factor = 1.0 / 1.14
+		}
+		vp.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, factor, insets)
 	}
-	var factor float32 = 1.0
-	if ev.DY < 0 {
-		factor = 1.14
-	} else if ev.DY > 0 {
-		factor = 1.0 / 1.14
+
+	if vp != &a.State.Viewport {
+		a.syncComparePartner(pane.slot, stageW, stageH, insets)
+	} else if !fine {
+		a.requestFullResIfNeeded(a.State.Playlist.Current(), *vp, false)
 	}
-	if factor != 1.0 {
-		st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, factor, insets)
-		a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
-	}
+	return true
 }
 
 func scaleToLogSlider(scale float32) float64 {

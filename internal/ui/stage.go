@@ -311,8 +311,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	}
 	a.compareUI.resetLoadingTimers()
 
-	// Fallback stage-wide wheel/pinch zoom so scrolling over any stage overlay (Crop handles, Split curtain, etc.)
-	// zooms smoothly around the cursor even when sibling overlays sit above stage-canvas.
+	// Overlays (crop handles, split curtain, etc.) share the canvas scroll gestures.
 	stage.HandleInput(func(ev myui.InputEvent) bool {
 		if ev.Kind == myui.InputPointerMove {
 			return a.handleStagePointerMove(ev, stageW, stageH)
@@ -330,44 +329,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			}
 			return true
 		case myui.InputScroll:
-			a.wakeChrome()
-			ev = a.normalizeScroll(ev)
-			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
-			altHeld := ev.Mods&myui.Alt != 0
-			if a.spotHealActive() && !ctrlHeld && !altHeld {
-				if delta := dominantScroll(ev, -1); delta != 0 && a.handleSpotHealWheel(delta) {
-					return true
-				}
-			}
-			// In Fit-Width long-image reading mode, plain mouse wheel scrolls smoothly vertically down the page!
-			if !ctrlHeld && !altHeld && st.Viewport.FitWidthMode && st.Mode == app.ModeInspect {
-				dy := -ev.DY
-				if !ev.Precise {
-					dy *= 48
-				}
-				a.noteInteractiveGesture(ev.Time)
-				st.Viewport.Pan(-ev.DX, dy, stageW, stageH, imgW, imgH, insets)
-				return true
-			}
-			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
-				if ev.DY > 0 || ev.DX > 0 {
-					st.StepDualPage(+1)
-				} else if ev.DY < 0 || ev.DX < 0 {
-					st.StepDualPage(-1)
-				}
-				return true
-			}
-			if !ev.Precise || ctrlHeld || altHeld {
-				a.handleCanvasWheelZoom(ev, stageW, stageH, imgW, imgH, insets)
-				return true
-			}
-			// Touchpad two-finger scroll: pans when zoomed; in Fit it never zooms (pinch to zoom).
-			if st.Viewport.FitMode {
-				return true
-			}
-			a.noteInteractiveGesture(ev.Time)
-			st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
-			return true
+			return a.handleStageScroll(ev, stageW, stageH, imgW, imgH, insets, false)
 		}
 		return false
 	})
@@ -458,9 +420,12 @@ func (a *AppUI) buildCanvasSurface(
 				tw, th := thumbBmp.Size()
 				if tw > 0 && th > 0 {
 					disp := st.Viewport.DisplayRect(stageW, stageH, float32(tw), float32(th), insets)
-					myui.Box(c.Key("stage-loading-thumb")).Absolute().Fill().DragWindow().Draw(func(p *myui.Painter, r myui.Rect) {
+					thumb := myui.Box(c.Key("stage-loading-thumb")).Absolute().Fill().DragWindow()
+					frame := a.stagePhotoFrame(thumb, disp, st.Viewport.IsRoaming(stageW, stageH, float32(tw), float32(th), insets))
+					thumb.Draw(func(p *myui.Painter, r myui.Rect) {
 						dst := myui.Rect{X: r.X + disp.X, Y: r.Y + disp.Y, W: disp.W, H: disp.H}
-						p.Image(thumbBmp, dst, myui.FillBox)
+						frame.drawShadow(p, dst)
+						frame.drawContent(p, dst, func() { p.Image(thumbBmp, dst, myui.FillBox) })
 					})
 					// 延迟约 200ms 后再显示轻量状态胶囊，避免本地快速解码闪烁。
 					if elapsed < previewLoadingPillDelay {
@@ -565,55 +530,7 @@ func (a *AppUI) buildCanvasSurface(
 			}
 			return true
 		case myui.InputScroll:
-			a.wakeChrome()
-			ev = a.normalizeScroll(ev)
-			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
-			altHeld := ev.Mods&myui.Alt != 0
-			if a.spotHealActive() && !ctrlHeld && !altHeld {
-				if delta := dominantScroll(ev, -1); delta != 0 && a.handleSpotHealWheel(delta) {
-					return true
-				}
-			}
-			// In Fit-Width long-image reading mode, plain mouse wheel scrolls smoothly vertically down the page!
-			if !ctrlHeld && !altHeld && st.Viewport.FitWidthMode && st.Mode == app.ModeInspect {
-				dy := -ev.DY
-				if !ev.Precise {
-					dy *= 48
-				}
-				a.noteInteractiveGesture(ev.Time)
-				st.Viewport.Pan(-ev.DX, dy, stageW, stageH, imgW, imgH, insets)
-				return true
-			}
-			// In QuickEdit & Annotate workspaces, mouse wheel ALWAYS zooms smoothly around cursor!
-			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
-				if ev.DY > 0 || ev.DX > 0 {
-					st.StepDualPage(+1)
-				} else if ev.DY < 0 || ev.DX < 0 {
-					st.StepDualPage(-1)
-				}
-				return true
-			}
-			if !ev.Precise || ctrlHeld || altHeld {
-				a.handleCanvasWheelZoom(ev, stageW, stageH, imgW, imgH, insets)
-				return true
-			}
-			if !st.Viewport.FitMode {
-				a.noteInteractiveGesture(ev.Time)
-				st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
-				return true
-			}
-			// Intentional horizontal two-finger touchpad swipe in Fit Inspect mode navigates Prev/Next image,
-			// while vertical touchpad scroll in Fit stays safely inert (pinch zooms).
-			if st.Mode == app.ModeInspect && math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))*1.4 && ev.DX != 0 {
-				steps := a.touchpad.stageSwipe.Steps(ev, ev.DX, 85)
-				for ; steps > 0; steps-- {
-					st.StepDualPage(+1)
-				}
-				for ; steps < 0; steps++ {
-					st.StepDualPage(-1)
-				}
-			}
-			return true // touchpad two-finger scroll never zooms in Fit (pinch zooms)
+			return a.handleStageScroll(ev, stageW, stageH, imgW, imgH, insets, true)
 		case myui.InputPointerDown:
 			a.wakeChrome()
 			if ev.Button == 0 && ev.Clicks >= 2 && (st.Mode == app.ModeInspect || st.Mode == app.ModeAnnotate) {
@@ -673,6 +590,17 @@ func (a *AppUI) buildCanvasSurface(
 			botClip = editBottomBarHeight
 		}
 	}
+	frame := a.stagePhotoFrame(canvas, dispRect, roaming)
+	var player *myui.VideoPlayer
+	var videoRim myui.Color
+	if !dual.paired && asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
+		a.clearGraderAssetRefs()
+		player = asset.EnsurePlayer()
+		if player != nil {
+			// The animated frame is painted over the canvas by the video element.
+			videoRim, frame.rim = frame.rim, myui.Transparent
+		}
+	}
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
 		dpiScale := safePixelScale(p.Scale())
 		if st.Viewport.SyncDeviceScale(dpiScale) {
@@ -711,20 +639,10 @@ func (a *AppUI) buildCanvasSurface(
 			W: r.W,
 			H: max(r.H-topClip-botClip, 1),
 		}
+		// Let the shadow fall off naturally behind the toolbar, while keeping
+		// the photo and transparency grid inside the unobstructed canvas.
+		frame.drawShadow(p, dst)
 		p.Clip(clipRect, 0, func() {
-			if !roaming && !st.PureCanvas {
-				p.Shadow(dst, 1, 0, 6, 22, 0, ColorPhotoShadow)
-			}
-
-			if showAlphaGrid {
-				a.drawInBoundsAlphaGrid(p, dst)
-			}
-
-			frameRim := ColorPhotoRim
-			if a.effectiveIncreaseContrast() {
-				frameRim = ColorHighContrastBorder
-			}
-
 			drawSingleAsset := func(pageDst myui.Rect, pageAsset *decoder.Asset, pagePath string) {
 				if pageAsset == nil {
 					if pagePath != "" && a.thumbStore != nil {
@@ -748,9 +666,6 @@ func (a *AppUI) buildCanvasSurface(
 					})
 					if used {
 						a.clearGraderAssetRefs()
-						if !roaming && !st.PureCanvas {
-							p.Stroke(pageDst, frameRim, 0, 1)
-						}
 						return
 					}
 				}
@@ -776,9 +691,6 @@ func (a *AppUI) buildCanvasSurface(
 						})
 						if used {
 							a.clearGraderAssetRefs()
-							if !roaming && !st.PureCanvas {
-								p.Stroke(pageDst, frameRim, 0, 1)
-							}
 							return
 						}
 					}
@@ -806,16 +718,10 @@ func (a *AppUI) buildCanvasSurface(
 								Bitmap:   snapBmp,
 							}
 							a.drawImageHook(p, pageDst, tmpAsset)
-							if !roaming && !st.PureCanvas {
-								p.Stroke(pageDst, frameRim, 0, 1)
-							}
 							return
 						}
 					}
 					a.drawImageHook(p, pageDst, pageAsset)
-					if !roaming && !st.PureCanvas {
-						p.Stroke(pageDst, frameRim, 0, 1)
-					}
 					return
 				}
 
@@ -856,12 +762,16 @@ func (a *AppUI) buildCanvasSurface(
 				} else {
 					paintAsset()
 				}
-				if !roaming && !st.PureCanvas {
-					p.Stroke(pageDst, frameRim, 0, 1)
-				}
 			}
 
-			if dual.paired {
+			frame.drawContent(p, dst, func() {
+				if showAlphaGrid {
+					a.drawInBoundsAlphaGrid(p, dst)
+				}
+				if !dual.paired {
+					drawSingleAsset(dst, asset, st.Playlist.Current())
+					return
+				}
 				leftW := dst.W * dual.leftRatio
 				rightW := dst.W * dual.rightRatio
 				gutterW := max(dst.W-leftW-rightW, 0)
@@ -871,45 +781,46 @@ func (a *AppUI) buildCanvasSurface(
 				drawSingleAsset(rightDst, dual.rightAsset, dual.rightPath)
 				spineX := dst.X + leftW + gutterW*0.5
 				p.Line(spineX, dst.Y, spineX, dst.Y+dst.H, 1, ColorHairline)
-			} else {
-				drawSingleAsset(dst, asset, st.Playlist.Current())
-			}
+			})
 		})
 	})
 
-	if !dual.paired && asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
-		a.clearGraderAssetRefs()
-		if player := asset.EnsurePlayer(); player != nil {
-			canvas.Children(func() {
-				myui.Box(c.Key("stage-anim-clip")).Absolute().Left(0).Right(0).Top(topClip).Bottom(botClip).Clip().PassThrough().Children(func() {
-					unrotW, unrotH := dispRect.W, dispRect.H
-					if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
-						unrotW, unrotH = dispRect.H, dispRect.W
+	if player != nil {
+		canvas.Children(func() {
+			myui.Box(c.Key("stage-anim-clip")).Absolute().Left(0).Right(0).Top(topClip).Bottom(botClip).Clip().PassThrough().Children(func() {
+				unrotW, unrotH := dispRect.W, dispRect.H
+				if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
+					unrotW, unrotH = dispRect.H, dispRect.W
+				}
+				cx := dispRect.X + dispRect.W/2
+				cy := dispRect.Y + dispRect.H/2 - topClip
+				vid := myui.Video(c.Key("stage-anim-video"), player).
+					Absolute().
+					Left(cx-unrotW/2).Top(cy-unrotH/2).
+					Size(unrotW, unrotH).
+					Radius(frame.radius).
+					Fit(myui.FillBox).
+					PassThrough()
+				if videoRim.A > 0 {
+					vid.DrawOver(func(p *myui.Painter, r myui.Rect) {
+						p.Stroke(r, videoRim, frame.radius, 1)
+					})
+				}
+				if st.Viewport.Rotation90 != 0 {
+					vid.Rotate(float32(st.Viewport.Rotation90))
+				}
+				if st.Viewport.FlipH || st.Viewport.FlipV {
+					sx, sy := float32(1.0), float32(1.0)
+					if st.Viewport.FlipH {
+						sx = -1.0
 					}
-					cx := dispRect.X + dispRect.W/2
-					cy := dispRect.Y + dispRect.H/2 - topClip
-					vid := myui.Video(c.Key("stage-anim-video"), player).
-						Absolute().
-						Left(cx-unrotW/2).Top(cy-unrotH/2).
-						Size(unrotW, unrotH).
-						Fit(myui.FillBox).
-						PassThrough()
-					if st.Viewport.Rotation90 != 0 {
-						vid.Rotate(float32(st.Viewport.Rotation90))
+					if st.Viewport.FlipV {
+						sy = -1.0
 					}
-					if st.Viewport.FlipH || st.Viewport.FlipV {
-						sx, sy := float32(1.0), float32(1.0)
-						if st.Viewport.FlipH {
-							sx = -1.0
-						}
-						if st.Viewport.FlipV {
-							sy = -1.0
-						}
-						vid.Scale(sx, sy)
-					}
-				})
+					vid.Scale(sx, sy)
+				}
 			})
-		}
+		})
 	}
 
 	a.buildQuickEditStageOverlay(c, dispRect, asset)

@@ -1,7 +1,7 @@
 //go:build ignore
 
 // gen_screenshots renders the aicsiy documentation screenshots completely headlessly
-// via Direct3D 11 offscreen GPU rendering (github.com/egoist/mygo/plugins/render) —
+// via Direct3D 11 offscreen rendering and MyGo's interactive tester for scrolled settings —
 // never opening a visible window, never stealing foreground focus, and never moving the cursor.
 //
 // Usage:
@@ -227,6 +227,7 @@ func makeScenesForLang(langCode string, includePureCanvas bool, album string) []
 				st.PureCanvas = false
 				st.SidebarOpen = false
 				st.Settings.ShowFilmstrip = true
+				st.Settings.PhotoRadius = 16 // Floating preset
 			},
 		},
 		shotScene{
@@ -243,6 +244,7 @@ func makeScenesForLang(langCode string, includePureCanvas bool, album string) []
 				st.SettingsOpen = false
 				st.PureCanvas = false
 				st.Settings.ShowFilmstrip = true
+				st.Settings.PhotoRadius = app.DefaultSettings().PhotoRadius
 				st.SidebarOpen = true
 				deadline := time.Now().Add(3 * time.Second)
 				for st.Playlist.Len() < 2 && time.Now().Before(deadline) {
@@ -459,6 +461,7 @@ func makeLightScenesForLang(langCode string) []shotScene {
 				st.PureCanvas = false
 				st.SidebarOpen = false
 				st.Settings.ShowFilmstrip = true
+				st.Settings.PhotoRadius = 16 // Floating preset
 			},
 		},
 	}
@@ -592,6 +595,57 @@ func writeSampleAlbum(file *os.File) error {
 	return album.Close()
 }
 
+// Exercise the same scrolling and preset selection as a user. The offscreen
+// video renderer cannot dispatch pointer events to the settings panels.
+func captureSettings(outDir, lang string) error {
+	st := app.NewState(&headlessHost{})
+	defer st.Cache.Clear()
+	st.Settings.Language = lang
+	st.Settings.ThemeMode = app.ThemeDark
+	st.ApplySettings()
+	st.SettingsOpen = true
+	view := appUI.NewAppUI(st)
+	defer view.ReleaseResources()
+	const width, height = shotWidth / shotScale, shotHeight / shotScale
+	tt := ui.NewTester(view.View, int(width), int(height))
+	tt.SetDark(true)
+	tt.SetLocale(lang)
+	tt.SetScale(shotScale)
+	tr := st.Strings()
+	for _, page := range []struct {
+		cat   app.SettingsCat
+		name  string
+		label string
+	}{
+		{app.SettingsAppearance, "photo-appearance", tr.PhotoPresetFloating},
+		{app.SettingsViewing, "scroll-wheel", tr.WheelOptPan},
+	} {
+		st.SettingsCat = page.cat
+		tt.Frame()
+		tt.Scroll(width/2, height/2, 0, 2000)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if page.cat == app.SettingsAppearance {
+			// Leave the first visible scale control entirely below the title bar.
+			tt.Scroll(width/2, height/2, 0, -26)
+			tt.Advance(300 * time.Millisecond)
+			tt.Frame()
+		}
+		if err := tt.Click(page.label); err != nil {
+			return fmt.Errorf("%s: %w", page.name, err)
+		}
+		tt.Move(0, 0)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		dst := filepath.Join(outDir, lang[:2], page.name+".png")
+		if err := saveOpaquePNG(dst, tt.Image()); err != nil {
+			return err
+		}
+		log.Printf("[%s] Captured %s", lang, dst)
+	}
+	return nil
+}
+
 func captureScreenshots(wd, outDir string) error {
 	file, err := os.CreateTemp("", "aicsiy-*.cbz")
 	if err != nil {
@@ -615,6 +669,9 @@ func captureScreenshots(wd, outDir string) error {
 		log.Printf("Starting headless D3D11 GPU capture (%s, light)...", lang)
 		if err := renderPass(wd, outDir, lang, false, makeLightScenesForLang(lang)); err != nil {
 			return fmt.Errorf("%s light pass failed: %w", lang, err)
+		}
+		if err := captureSettings(outDir, lang); err != nil {
+			return fmt.Errorf("%s settings: %w", lang, err)
 		}
 	}
 	return nil

@@ -66,6 +66,7 @@ type AppUI struct {
 	thumbStore *cache.ThumbStore
 	minimap    MinimapState
 	touchpad   TouchpadState
+	wheelPan   wheelPanAnimation
 
 	// Non-destructive Quick Edit state and Undo/Redo history
 	Recipe             editor.Recipe
@@ -1416,6 +1417,7 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
+		a.wheelPan = wheelPanAnimation{}
 		if a.galleryList != state.Playlist {
 			a.galleryList = nil
 		}
@@ -2309,6 +2311,7 @@ func (a *AppUI) View(c *myui.Context) {
 	} else {
 		a.stableStageW = stageW
 	}
+	a.tickWheelPan(c, blockingModal || hidden || stageW != st.StageW || winH != st.StageH)
 	a.updateInteractiveGesture(c, winW, winH, drawerAnimating)
 
 	var (

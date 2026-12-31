@@ -665,6 +665,10 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 	}
 
 	renderShortcutGroup(tr.CatViewing, "set-sc-view", viewGroup)
+	wheelHint := formatPlatformShortcutText(tr.SetWheelSub)
+	if q == "" || strings.Contains(strings.ToLower(tr.SetWheelTitle+" "+wheelHint), q) {
+		myui.Text(c, wheelHint).FontSize(12).LineHeight(1.35).TextColor(ColorTextSecondary)
+	}
 	renderShortcutGroup(tr.MenuDualCompare, "set-sc-compare", compareGroup)
 	renderShortcutGroup(tr.HintQuickEdit, "set-sc-edit", editGroup)
 	renderShortcutGroup(tr.SetSecFileSystem, "set-sc-sys", sysGroup)

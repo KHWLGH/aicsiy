@@ -3746,21 +3746,26 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 	rInitActual, ok6 := tt.Find(tr.DefZoomActual)
 	rWheelZoom, ok3 := tt.Find(tr.WheelOptZoom)
 	rWheelNav, ok4 := tt.Find(tr.WheelOptNav)
-	if !okView1 || !okView2 || !ok3 || !ok4 || !ok5 || !ok6 {
-		t.Fatalf("missing segmented option pills in Settings -> Viewing: %v %v %v %v %v %v", okView1, okView2, ok3, ok4, ok5, ok6)
+	rWheelPan, okPan := tt.Find(tr.WheelOptPan)
+	if !okView1 || !okView2 || !ok3 || !ok4 || !okPan || !ok5 || !ok6 {
+		t.Fatalf("missing segmented option pills in Settings -> Viewing: view=%v/%v wheel=%v/%v/%v zoom=%v/%v", okView1, okView2, ok3, ok4, okPan, ok5, ok6)
+	}
+	if rWheelZoom.X+rWheelZoom.W > rWheelNav.X || rWheelNav.X+rWheelNav.W > rWheelPan.X {
+		t.Fatalf("expected separate zoom, navigate and pan segments in order: %+v %+v %+v", rWheelZoom, rWheelNav, rWheelPan)
 	}
 	if math.Abs(float64(rAsk.X-rViewStd.X)) > 1.5 || math.Abs(float64(rAsk.X-rWheelZoom.X)) > 1.5 || math.Abs(float64(rAsk.X-rInitFit.X)) > 1.5 {
 		t.Fatalf("segmented bars left edge misaligned (staircase regression): ask.X=%.1f openView.X=%.1f wheel.X=%.1f init.X=%.1f", rAsk.X, rViewStd.X, rWheelZoom.X, rInitFit.X)
 	}
 	rightView := rViewPure.X + rViewPure.W
-	right2 := rWheelNav.X + rWheelNav.W
+	right2 := rWheelPan.X + rWheelPan.W
 	right3 := rInitActual.X + rInitActual.W
 	if math.Abs(float64(right1-rightView)) > 1.5 || math.Abs(float64(right1-right2)) > 1.5 || math.Abs(float64(right1-right3)) > 1.5 {
 		t.Fatalf("segmented bars right edge misaligned: r1=%.1f rView=%.1f r2=%.1f r3=%.1f", right1, rightView, right2, right3)
 	}
-	if math.Abs(float64(rViewStd.W-rViewPure.W)) > 1.5 || math.Abs(float64(rWheelZoom.W-rWheelNav.W)) > 1.5 || math.Abs(float64(rInitFit.W-rInitActual.W)) > 1.5 {
-		t.Fatalf("expected equal segment widths inside each segmented bar: openView=(%.1f, %.1f) wheel=(%.1f, %.1f) init=(%.1f, %.1f)",
-			rViewStd.W, rViewPure.W, rWheelZoom.W, rWheelNav.W, rInitFit.W, rInitActual.W)
+	if math.Abs(float64(rViewStd.W-rViewPure.W)) > 1.5 || math.Abs(float64(rInitFit.W-rInitActual.W)) > 1.5 ||
+		math.Abs(float64(rWheelZoom.W-rWheelNav.W)) > 1.5 || math.Abs(float64(rWheelZoom.W-rWheelPan.W)) > 1.5 {
+		t.Fatalf("expected equal segment widths inside each segmented bar: openView=(%.1f, %.1f) wheel=(%.1f, %.1f, %.1f) init=(%.1f, %.1f)",
+			rViewStd.W, rViewPure.W, rWheelZoom.W, rWheelNav.W, rWheelPan.W, rInitFit.W, rInitActual.W)
 	}
 	dumpShot(tt, "settings_viewing_aligned.png")
 

@@ -68,6 +68,42 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	}
 }
 
+func TestPhotoAndWheelSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	for _, tc := range []struct {
+		name   string
+		json   string
+		wheel  WheelBehavior
+		radius int
+		shadow PhotoShadowLevel
+		rim    bool
+	}{
+		{"defaults", "{}", WheelZoom, 0, PhotoShadowStandard, true},
+		{"legacy", `{"wheel_mode":1}`, WheelNavigate, 0, PhotoShadowStandard, true},
+		{"explicit off", `{"wheel_mode":2,"photo_radius":32,"photo_shadow":0,"photo_rim":false}`, WheelPan, 32, PhotoShadowOff, false},
+		{"soft", `{"photo_radius":8,"photo_shadow":1}`, WheelZoom, 8, PhotoShadowSoft, true},
+		{"strong", `{"photo_radius":40,"photo_shadow":3}`, WheelZoom, 32, PhotoShadowStrong, true},
+		{"out of range", `{"wheel_mode":3,"photo_radius":-1,"photo_shadow":4,"photo_rim":false}`, WheelZoom, 0, PhotoShadowStandard, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.json), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := LoadSettings(path)
+			if got.WheelMode != tc.wheel || got.PhotoRadius != tc.radius || got.PhotoShadow != tc.shadow || got.PhotoRim != tc.rim {
+				t.Fatalf("wheel/radius/shadow/rim = %d/%d/%d/%v, want %d/%d/%d/%v",
+					got.WheelMode, got.PhotoRadius, got.PhotoShadow, got.PhotoRim, tc.wheel, tc.radius, tc.shadow, tc.rim)
+			}
+			if err := SaveSettings(path, got); err != nil {
+				t.Fatal(err)
+			}
+			if saved := LoadSettings(path); !reflect.DeepEqual(saved, got) {
+				t.Fatalf("settings changed on round trip: got %+v, want %+v", saved, got)
+			}
+		})
+	}
+}
+
 func TestAccessibilitySettingsPersistenceAndLegacyJSON(t *testing.T) {
 	def := DefaultSettings()
 	if def.ReduceTransparency || def.IncreaseContrast {
