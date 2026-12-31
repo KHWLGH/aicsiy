@@ -839,15 +839,18 @@ func TestI18nLayoutAudit(t *testing.T) {
 					totalMeasured += auditScreen(t, tt, mh, ac, uiApp, tr, screen, win, nil, skipSet, specsFor(screen), required)
 				}
 
+				// Scroll in the right padding. A slider under the pointer consumes
+				// wheel events when font metrics or wrapped labels move it into view.
+				scrollX, scrollY := win.W-24, win.H*0.55
 				scrollSettings := func(dy float32) {
-					tt.Scroll(float32(vp.w)*0.65, float32(vp.h)*0.55, 0, dy)
+					tt.Scroll(scrollX, scrollY, 0, dy)
 					settleAudit(tt)
 				}
 				resetSettingsScroll := func() {
 					// In MyGo headless Tester, negative DY scrolls UP to the top of Scroll containers;
 					// positive DY scrolls DOWN (matching settings_hig_test.go).
 					for range 6 {
-						tt.Scroll(float32(vp.w)*0.65, float32(vp.h)*0.55, 0, -2000)
+						tt.Scroll(scrollX, scrollY, 0, -2000)
 					}
 					settleAudit(tt)
 				}
