@@ -776,6 +776,19 @@ func (a *AppUI) handleComparePaneInput(ev myui.InputEvent, slot app.CompareSlot,
 			a.syncComparePartner(slot, paneW, paneH, insets)
 			return true
 		}
+		// mygo dispatches pointer moves to the pane under the pointer. Reveal
+		// controls against the outer stage, never against an internal divider.
+		if st.PureCanvas {
+			if slot == app.CompareSlotB {
+				switch st.Compare.Layout {
+				case app.CompareSideBySide:
+					ev.X += a.compareUI.lastPaneW + 1
+				case app.CompareTopBottom:
+					ev.Y += a.compareUI.lastPaneH + 1
+				}
+			}
+			return a.handleStagePointerMove(ev, st.StageW, st.StageH)
+		}
 		return a.handleStagePointerMove(ev, paneW, paneH)
 	case myui.InputPointerUp:
 		if a.compareUI.panning && a.compareUI.panSlot == slot {
@@ -1626,7 +1639,7 @@ func (a *AppUI) buildCompareBottomBar(
 						}
 					}
 					if pillIconBtn(c, "btn-pure-canvas", IconFullscreen, iconSize, false, a.tipSC(tr.OpenViewPureCanvas, app.ShortcutPureCanvas)).Clicked() {
-						st.PureCanvas = true
+						st.SetPureCanvas(true)
 					}
 				})
 			})

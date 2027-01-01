@@ -32,7 +32,13 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	if st.PureCanvas {
 		tr := a.tr()
-		canNav := st.Mode == app.ModeInspect && st.Playlist.Len() > 1
+		blocked := a.pureControlsBlocked()
+		if st.Mode == app.ModeInspect && st.Playlist.Len() > 1 {
+			a.buildPureSideNav(c, stageH, -1, blocked)
+			if !st.PureInspectorOpen {
+				a.buildPureSideNav(c, stageH, 1, blocked)
+			}
+		}
 		exitLbl := a.tipSC(tr.ExitPureCanvas, app.ShortcutPureCanvas)
 		wrap := myui.Row(c.Key("pure-exit-wrap")).
 			Absolute().Bottom(16).Left(0).Right(0).
@@ -44,23 +50,21 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				AlignItems(myui.Center).Radius(bottomDockCompactR)
 			dockHov := dock.Hovered()
 			target := float32(0.0)
-			if pureBottomHot || dockHov {
+			if !blocked && (pureBottomHot || dockHov) {
 				target = 1.0
 			}
 			alpha := dock.Animate("pure-exit-alpha", target, 160*time.Millisecond)
+			if blocked {
+				alpha = 0
+			}
 			if alpha >= 0.01 {
 				a.styleAcrylicDock(dock, bottomDockCompactR, false, false)
 			}
 			dock.Opacity(alpha)
-			if alpha < 0.05 {
+			if blocked || alpha < 0.05 {
 				dock.IgnoreInput(true)
 			}
 			dock.Children(func() {
-				if canNav {
-					if pillIconBtn(c, "pure-nav-prev", IconChevronLeft, bottomDockCompactIcon, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
-						st.PrevImage()
-					}
-				}
 				exitBtn := myui.Row(c.Key("pure-exit-btn")).
 					Height(bottomDockCompactIcon).Padding(0, 10).Gap(6).
 					AlignItems(myui.Center).
@@ -72,12 +76,18 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 					myui.Text(c, exitLbl).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if exitBtn.Clicked() {
-					st.PureCanvas = false
+					st.SetPureCanvas(false)
 				}
-				if canNav {
-					if pillIconBtn(c, "pure-nav-next", IconChevronRight, bottomDockCompactIcon, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
-						st.NextImage()
-					}
+				info := a.tipSC(tr.InspectorTip, app.ShortcutInspector)
+				btn := myui.Row(c.Key("pure-details-btn")).Height(bottomDockCompactIcon).Padding(0, 10).Gap(6).
+					AlignItems(myui.Center).Cursor(myui.CursorPointer).Label(info).Tooltip(info)
+				StyleMattePill(btn, bottomDockBtnRadius, st.PureInspectorOpen, btn.Hovered())
+				btn.Children(func() {
+					myui.Icon(c, IconInfo).Size(14, 14).TextColor(ColorTextPrimary).Shrink(0)
+					myui.Text(c, tr.InspectorTitle).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				})
+				if btn.Clicked() {
+					st.ToggleSidebar()
 				}
 			})
 		})
@@ -197,7 +207,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 							}
 						}
 						if pillIconBtn(c, "btn-pure-canvas", IconFullscreen, iconSize, false, a.tipSC(tr.OpenViewPureCanvas, app.ShortcutPureCanvas)).Clicked() {
-							st.PureCanvas = true
+							st.SetPureCanvas(true)
 						}
 					})
 				})
@@ -230,6 +240,52 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 	})
 
 	return dockHovered
+}
+
+// The reveal zone is geometry only: the canvas receives every input outside the 48px button.
+func (a *AppUI) buildPureSideNav(c *myui.Context, stageH float32, delta int, blocked bool) {
+	const size = float32(48)
+	key, icon, tip := "pure-nav-prev", IconChevronLeft, a.tipSC(a.tr().PrevImageTip, app.ShortcutPrevImage)
+	if delta > 0 {
+		key, icon, tip = "pure-nav-next", IconChevronRight, a.tipSC(a.tr().NextImageTip, app.ShortcutNextImage)
+	}
+	btn := myui.Box(c.Key(key)).Absolute().Top((stageH-size)/2).Size(size, size).Center().
+		Radius(size / 2).Label(tip).Tooltip(tip).Cursor(myui.CursorPointer)
+	if delta < 0 {
+		btn.Left(12)
+	} else {
+		btn.Right(12)
+	}
+	hot := !blocked && a.chrome.pureNavSide == delta
+	target := float32(0)
+	if hot {
+		target = 1
+	}
+	alpha := btn.Animate("reveal", target, 160*time.Millisecond)
+	if blocked {
+		alpha = 0
+	}
+	btn.Opacity(alpha).IgnoreInput(!hot || alpha < 0.05)
+	if alpha >= 0.01 {
+		a.styleAcrylicDock(btn, size/2, btn.Hovered(), false)
+		btn.Children(func() { myui.Icon(c, icon).Size(24, 24).TextColor(ColorTextPrimary) })
+	}
+	if hot && alpha >= 0.05 && btn.Clicked() {
+		a.stepViewer(delta)
+	}
+}
+
+func (a *AppUI) pureControlsBlocked() bool {
+	return a.isContinuousDragActive() || a.compareUI.panning || a.compareUI.draggingSplit ||
+		a.ctxMenuOpen || a.compareUI.anyCtxOpen() || a.State.PaletteOpen || a.State.SettingsOpen || a.State.GalleryOpen
+}
+
+func (a *AppUI) stepViewer(delta int) {
+	if a.State.Compare.Active {
+		a.State.StepCompareFocused(delta)
+	} else {
+		a.State.StepDualPage(delta)
+	}
 }
 
 func pillDivider(c *myui.Context, margin float32) {

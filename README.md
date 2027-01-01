@@ -61,7 +61,7 @@
 ## Key Features
 
 - **Wheel controls and photo appearance.** Set the wheel to zoom, switch images or pan. Press `2` to fit tall screenshots to the window width, or use `Shift+Wheel` to move across wide images. Preview rounded corners, shadows and outlines as you adjust them. [Scroll wheel](docs/GUIDE.md#scroll-wheel) · [Photo appearance](docs/GUIDE.md#photo-appearance)
-- **Clean Distraction-Free Interface**: Follow-System / Dark / Light themes, 4 UI languages (`简体中文`, `繁體中文`, `English`, `日本語`), custom interface scaling (`75%–200%`), idle auto-hiding toolbars, and **Pure Canvas (`Tab`)** to hide all chrome.
+- **Clean Distraction-Free Interface**: Follow-System / Dark / Light themes, 4 UI languages (`简体中文`, `繁體中文`, `English`, `日本語`), custom interface scaling (`75%–200%`), idle auto-hiding toolbars, and **Pure Canvas (`Tab`)** with hover-reveal side navigation and a floating photo inspector that never resizes the image.
 - **37 Viewing & 11 Export Formats**: Covers everyday images, animated formats (`0.25x–2.0x` speed & frame export), SVG, AVIF/HEIC/JXL, OpenEXR, PSD/PSB, BigTIFF, and optional multi-core camera RAW decoding ([Formats, RAW and HDR](docs/GUIDE.md#formats-raw-and-hdr)).
 - **Native HDR & Multi-Monitor Color**: Direct D3D11 FP16 output on Windows HDR displays (OpenEXR, PQ/HLG, UltraHDR JPEG, Apple HDR HEIC, Gain-Map AVIF), plus live per-display ICC color management on Windows, macOS, and Linux.
 - **Quick Edit, Crop & 12-Tool Annotate**: Same-window 16-slider GPU grading, custom presets & `.cube` 3D LUTs, Tone Curves, 8-Band HSL, Spot Heal, straighten & perspective correction, Smart Trim, EXIF frames & watermarks, 12 annotation tools (incl. Spotlight), local draft recovery, and safe saving.
@@ -90,7 +90,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Installer & portable setup, all features, archive browsing, 37 viewing & 11 export formats, HDR/ICC color management, and 72 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Tech stack, rendering pipeline, 6 precompiled shaders, RAW interface, security hardening, build/tests, and release packaging |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | Live memory, RAW decoding, thumbnail, grading, color accuracy, and binary size benchmarks |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.5.2](changelog/1.5.2/en-US.md)** · [简体中文](changelog/1.5.2/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.5.3](changelog/1.5.3/en-US.md)** · [简体中文](changelog/1.5.3/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source

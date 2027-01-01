@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [6 套预编译着色器](#六套预编译着色器与体积瘦身) · [性能与安全加固](#性能设计安全加固与零-cgo-多平台集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 精简发行主程序（`v1.5.2`）为 **`21.31 MiB`**（`22,342,144 B`），`v1.5.1` 为 `21.25 MiB`。主程序可独立运行，并通过 `syscall` / `purego` / COM 动态加载可选的 Rust 扩展库。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 精简发行主程序（`v1.5.3`）为 **`21.31 MiB`**（`22,349,824 B`）。主程序可独立运行，并通过 `syscall` / `purego` / COM 动态加载可选的 Rust 扩展库。
 
 ## 技术栈
 
@@ -41,7 +41,7 @@ aicsiy/
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
 │   ├── PERFORMANCE.md         # 英文桌面版性能与画质复测报告
 │   ├── PERFORMANCE.zh-CN.md   # 简体中文桌面版性能与画质复测报告
-│   └── screenshots/           # 25 张无头 1440×900 WebP 实机截图
+│   └── screenshots/           # 29 张无头 1440×900 WebP 实机截图
 ├── internal/
 │   ├── app/                   # 状态机（低资源模式、SetMemoryLimitHook、SetBackgroundPaused、切目录清理 pageDims）、异步加载目录列表 (LCMapStringEx、ASCII 快速 fuzzyMatch)、组合筛选语法、双图对比、目录监听 (watcher.go，后台降频/暂停轮询)、配置与 72 项快捷键（O(1) ShortcutAliasesFor）
 │   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 2 层嵌套展开 nested.go + CJK 多编码识别 encoding.go + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
@@ -81,7 +81,7 @@ aicsiy/
 
 Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[性能基准与像素对比](PERFORMANCE.zh-CN.md)
 
-本地构建的 `v1.5.2` Windows x64 便携包中，`aicsiy.exe` 为 `22,342,144 B`，`aicsiy-raw.dll` 为 `6,471,168 B`，`aicsiy-thumb.dll` 为 `4,873,216 B`。本次使用 Rust 的 `x86_64-pc-windows-gnullvm` 目标。GitHub Actions 采用 MSVC 工具链，DLL 体积可能有差异。
+本地构建的 `v1.5.3` Windows x64 便携包中，`aicsiy.exe` 为 `22,349,824 B`，`aicsiy-raw.dll` 为 `6,471,168 B`，`aicsiy-thumb.dll` 为 `4,873,216 B`。本次使用 Rust 的 `x86_64-pc-windows-gnullvm` 目标。GitHub Actions 采用 MSVC 工具链，DLL 体积可能有差异。
 
 ## 性能设计、安全加固与零 CGO 多平台集成
 
@@ -151,19 +151,20 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 生成 25 张 `2560×1600` 中英文截图。Direct3D 11 离屏渲染 21 张，深浅色看图示例都使用「悬浮」预设。MyGo 测试器滚动到图片外观和滚轮设置，分别点击「悬浮」和「平移图片」，生成另外 4 张。压缩包场景会用四张样图创建临时 CBZ，并在截图结束后清理。
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 生成 29 张 `2560×1600` 中英文截图。Direct3D 11 离屏渲染 21 张，深浅色看图示例都使用「悬浮」预设。MyGo 测试器滚动到图片外观和滚轮设置，分别点击「悬浮」和「平移图片」，生成另外 4 张。压缩包场景会用四张样图创建临时 CBZ，并在截图结束后清理。
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
 go run ./scripts/patch_mygo.go | Out-Null
 go run -modfile build/go.hdr.mod -tags aicsiy_precompiled_shaders ./scripts/gen_screenshots.go -out $out
+# 仅生成四张纯画布控件截图时，添加 -pure-only。
 
 # 使用 Python 3 + Pillow 采样输出为 1440×900 WebP
 python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings','photo-appearance','scroll-wheel')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings','photo-appearance','scroll-wheel','pure-navigation','pure-inspector')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:

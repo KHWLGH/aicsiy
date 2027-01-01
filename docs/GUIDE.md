@@ -78,7 +78,13 @@ For standard mouse wheel input, choose **Zoom** (default, centered on the cursor
   <sub><strong>Pure Canvas Mode (<code>Tab</code>)</strong> — Hides all toolbars, filmstrip, and window controls for distraction-free viewing.</sub>
 </p>
 
-Press **`Tab`** to hide the top/bottom bars, filmstrip, slideshow controls, and window buttons on a theme-matched backdrop (Dark or Light) — *All I Can See Is You*. Move the cursor to the bottom edge to show the exit bar, or top-right for window controls.
+Press **`Tab`** to hide the top/bottom bars, filmstrip, slideshow controls, and window buttons on a theme-matched backdrop (Dark or Light) — *All I Can See Is You*.
+
+![Pure Canvas side navigation](screenshots/en/pure-navigation.webp)
+
+![Pure Canvas floating Inspector](screenshots/en/pure-inspector.webp)
+
+Hover at the bottom for **Exit** and **Inspector**, or at the top right for window controls. In a folder with multiple images, hover midway along either side and click the arrow to move one image (one spread in dual-page mode, the focused slot in Compare). Hover alone does not navigate. The Inspector (`I` or `Alt+Enter` by default) floats over the image without resizing it. `Esc` dismisses it first; leaving Pure Canvas restores the normal sidebar.
 
 ### Inspector
 
@@ -387,7 +393,7 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 | **`Ctrl+D` / Arrow Keys** (Annotate Selected) | Duplicate selected annotation / `1px` nudge (`Shift+Arrow` for `5px`) |
 | **`Shift` + Draw** (Annotate) | Snap Line to `45°` increments; constrain Square or Circle |
 | **`Enter` / `Shift+Enter`** (Text) | Commit annotation / insert newline |
-| **`Esc`** | Close active modal → exit Eyedropper/Ruler/Spot Heal → exit Pure Canvas → exit Fullscreen → step back from Compare/Crop/Annotate/Edit |
+| **`Esc`** | Close active modal → exit Eyedropper/Ruler/Spot Heal → close floating Inspector → exit Pure Canvas → exit Fullscreen → step back from Compare/Crop/Annotate/Edit |
 
 ---
 

@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [6 Precompiled Shaders](#six-precompiled-shaders--binary-slimming) · [Performance & Hardening](#performance-security--zero-cgo-multi-os-integration) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The stripped Windows x64 executable (`v1.5.2`) is **`21.31 MiB`** (`22,342,144 B`, up from `21.25 MiB` in `v1.5.1`). It runs standalone and loads optional Rust libraries dynamically via `syscall` / `purego` / COM.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The stripped Windows x64 executable (`v1.5.3`) is **`21.31 MiB`** (`22,349,824 B`). It runs standalone and loads optional Rust libraries dynamically via `syscall` / `purego` / COM.
 
 ## Tech Stack
 
@@ -81,7 +81,7 @@ Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/
 
 Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Benchmarks and pixel comparison results](PERFORMANCE.md)
 
-The local `v1.5.2` Windows x64 portable ZIP contains `aicsiy.exe` (`22,342,144 B`), `aicsiy-raw.dll` (`6,471,168 B`) and `aicsiy-thumb.dll` (`4,873,216 B`). This build uses Rust's `x86_64-pc-windows-gnullvm` target. GitHub Actions uses MSVC, so DLL sizes may differ.
+The local `v1.5.3` Windows x64 portable ZIP contains `aicsiy.exe` (`22,349,824 B`), `aicsiy-raw.dll` (`6,471,168 B`) and `aicsiy-thumb.dll` (`4,873,216 B`). This build uses Rust's `x86_64-pc-windows-gnullvm` target. GitHub Actions uses MSVC, so DLL sizes may differ.
 
 ## Performance, Security & Zero-CGO Multi-OS Integration
 
@@ -151,19 +151,20 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) captures 25 English and Chinese screenshots at `2560×1600`. Direct3D 11 renders 21 scenes offscreen, including both viewer themes with the Floating preset. MyGo's tester scrolls to Photo Appearance and Scroll Wheel and selects Floating and Pan for the four additional screenshots. The script creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) captures 29 English and Chinese screenshots at `2560×1600`. Direct3D 11 renders 21 scenes offscreen, including both viewer themes with the Floating preset. MyGo's tester scrolls to Photo Appearance and Scroll Wheel and selects Floating and Pan for four additional screenshots; it also uses pointer and keyboard input to capture Pure Canvas navigation and the floating Inspector in both languages. The script creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
 go run ./scripts/patch_mygo.go | Out-Null
 go run -modfile build/go.hdr.mod -tags aicsiy_precompiled_shaders ./scripts/gen_screenshots.go -out $out
+# For only the four Pure Canvas controls screenshots, add -pure-only.
 
 # Convert to 1440x900 WebP (requires Python 3 + Pillow)
 python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings','photo-appearance','scroll-wheel')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings','photo-appearance','scroll-wheel','pure-navigation','pure-inspector')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:

@@ -2346,7 +2346,14 @@ func (a *AppUI) View(c *myui.Context) {
 				}
 			})
 
-			if drawerW > 0.5 {
+			if st.PureCanvas && st.PureInspectorOpen && st.HasImage() {
+				// Overlay only: do not change the spacer, stage metrics, fit, or pan.
+				cardW := min(responsiveDrawerWidth(winW)-20, max(winW-24, 1))
+				card := myui.Column(c.Key("pure-inspector-card")).Absolute().
+					Top(topBarHeight + 12).Right(12).Bottom(64).Width(cardW).Clip()
+				a.styleFloatingPanelCard(card)
+				card.Children(func() { a.buildInspectDrawer(c, cardW) })
+			} else if drawerW > 0.5 {
 				// Authentic Windows 11 Photos floating inset rounded card: constant fixed width
 				// translated on the GPU compositor so internal text, sliders, histogram, corners,
 				// and shadow glide rigidly without ever squashing, reflowing, or popping.
@@ -2718,10 +2725,12 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.GalleryOpen = false
 			a.onGalleryClosed()
 			a.w2b().marquee = galleryMarquee{}
+		case st.PureCanvas && st.PureInspectorOpen:
+			st.PureInspectorOpen = false
 		case st.SlideshowActive:
 			a.stopSlideshow()
 		case st.PureCanvas:
-			st.PureCanvas = false
+			st.SetPureCanvas(false)
 		case st.Host != nil && st.Host.IsFullScreen():
 			st.Host.ToggleFullScreen()
 		case st.Compare.Active:
@@ -3246,19 +3255,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Image Navigation (Inspect mode): Prev / Next (plus Home/End), auto-stepping dual spreads when active
 	if st.Mode == app.ModeInspect {
 		if a.matchShortcut(c, app.ShortcutNextImage, true) {
-			if st.Compare.Active {
-				st.StepCompareFocused(+1)
-			} else {
-				st.StepDualPage(+1)
-			}
+			a.stepViewer(+1)
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutPrevImage, true) {
-			if st.Compare.Active {
-				st.StepCompareFocused(-1)
-			} else {
-				st.StepDualPage(-1)
-			}
+			a.stepViewer(-1)
 			return
 		}
 		if c.Shortcut(0, myui.KeyHome) && !c.ShortcutRepeated() {

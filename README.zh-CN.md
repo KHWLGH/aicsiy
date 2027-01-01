@@ -61,7 +61,7 @@
 ## 核心特性
 
 - **滚轮与图片外观**。可将滚轮设为缩放、切图或平移。看长截图时按 `2` 适应宽度，查看超宽图片时用 `Shift+滚轮` 左右移动。圆角、阴影和描边支持实时预览。[滚轮默认动作](docs/GUIDE.zh-CN.md#滚轮默认动作) · [图片外观](docs/GUIDE.zh-CN.md#图片外观)
-- **简洁无遮挡界面**：支持跟随系统 / 深色 / 浅色主题、4 种界面语言（`简体中文`、`繁體中文`、`English`、`日本語`）、自定义界面缩放（`75%–200%`）、静止自动隐藏工具栏，以及隐藏全部界面元素的**纯画布（`Tab`）**。
+- **简洁无遮挡界面**：支持跟随系统 / 深色 / 浅色主题、4 种界面语言（`简体中文`、`繁體中文`、`English`、`日本語`）、自定义界面缩放（`75%–200%`）、静止自动隐藏工具栏，以及带左右边缘悬停切图及不改变画面尺寸的悬浮照片信息面板的**纯画布（`Tab`）**。
 - **37 种查看与 11 种导出格式**：覆盖常用图片、动图（`0.25x–2.0x` 倍速与拆帧导出）、SVG、AVIF/HEIC/JXL、OpenEXR、PSD/PSB、BigTIFF，以及可选的高速多核相机 RAW 解码（[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)）。
 - **原生 HDR 与多屏色彩管理**：Windows HDR 下直出高精度 FP16 画面（支持 OpenEXR、PQ/HLG、UltraHDR JPEG、Apple HDR HEIC、Gain-Map AVIF），并在 Windows / macOS / Linux 读取当前显示器 ICC 实时校色。
 - **同窗快编、裁剪与 12 工具标注**：在同一窗口完成 16 项 GPU 调色、自定义预设与 `.cube` 3D LUT、曲线、8 色域 HSL、瑕疵点修、水平校直与透视矫正、智能去白边、EXIF 相框与水印、12 种标注工具（含聚光灯），支持本地草稿恢复与防误覆盖保存。
@@ -90,7 +90,7 @@
 | **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装与便携模式、全部工作功能、压缩包浏览、37 种查看与 11 种导出格式、HDR 与色彩管理、72 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 技术栈、解码与渲染管线、6 套预编译着色器、RAW 接口、安全加固、构建测试与打包发布 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | 实机内存、RAW 解码、缩略图、调色导出、色差准确度与各平台体积基准 |
-| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.5.2](changelog/1.5.2/zh-CN.md)** · [English](changelog/1.5.2/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.5.3](changelog/1.5.3/zh-CN.md)** · [English](changelog/1.5.3/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
 | **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张与来源说明 |
 
 ## 从源码构建

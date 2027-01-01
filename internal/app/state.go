@@ -25,7 +25,7 @@ import (
 
 // Version and VersionTag identify the current aicsiy application release.
 const (
-	Version    = "1.5.2"
+	Version    = "1.5.3"
 	VersionTag = "v" + Version
 )
 
@@ -171,6 +171,7 @@ type State struct {
 	CropActive         bool // True when the 8-handle Crop framing overlay is active in Quick Edit (EditTabCrop)
 	AnnotateOpen       bool // True when the Annotation tab is active
 	PureCanvas         bool
+	PureInspectorOpen  bool // Transient overlay; never reserves stage width or changes SidebarOpen.
 	SidebarOpen        bool
 	preEditSidebarOpen bool // Remembers Inspect mode sidebar state so ExitQuickEdit restores it faithfully
 	Pinned             bool
@@ -2142,7 +2143,7 @@ func (s *State) applyOpenViewMode() {
 	if s.Mode != ModeInspect {
 		return
 	}
-	s.PureCanvas = s.Settings.OpenView == OpenViewPureCanvas
+	s.SetPureCanvas(s.Settings.OpenView == OpenViewPureCanvas)
 }
 
 // MarkClipboardFromEncryptedArchive records that the clipboard image originated from an
@@ -2476,11 +2477,23 @@ func (s *State) TogglePin() {
 
 // TogglePureCanvas toggles Tab pure-canvas mode ("All I Can See Is You").
 func (s *State) TogglePureCanvas() {
-	s.PureCanvas = !s.PureCanvas
+	s.SetPureCanvas(!s.PureCanvas)
 }
 
-// ToggleSidebar toggles the right collapsible inspector/edit drawer.
+// SetPureCanvas starts/ends a pure-canvas session with its temporary inspector closed.
+func (s *State) SetPureCanvas(on bool) {
+	s.PureCanvas = on
+	s.PureInspectorOpen = false
+}
+
+// ToggleSidebar toggles the temporary pure inspector or the regular docked drawer.
 func (s *State) ToggleSidebar() {
+	if s.PureCanvas {
+		if s.HasImage() {
+			s.PureInspectorOpen = !s.PureInspectorOpen
+		}
+		return
+	}
 	s.SidebarOpen = !s.SidebarOpen
 }
 
@@ -2497,7 +2510,7 @@ func (s *State) SetEditTab(tab EditTab) {
 	wasCrop := s.Mode == ModeQuickEdit && s.CropActive
 	wasInspect := s.Mode == ModeInspect
 
-	s.PureCanvas = false
+	s.SetPureCanvas(false)
 	s.clearCompareState()
 	s.SettingsOpen = false
 	s.PaletteOpen = false
@@ -2604,7 +2617,7 @@ func (s *State) CloseImage() {
 	s.EditTab = EditTabAdjust
 	s.CropActive = false
 	s.AnnotateOpen = false
-	s.PureCanvas = false
+	s.SetPureCanvas(false)
 	s.SidebarOpen = false
 	s.preEditSidebarOpen = false
 	s.PaletteOpen = false

@@ -37,12 +37,12 @@ import (
 )
 
 const (
-	shotWidth        = 2560
-	shotHeight       = 1600
-	shotScale        = float32(2.0) // 1280x800 DIPs @ 200% Retina scaling
-	shotFPS          = 30.0
-	warmupFrames     = 6
-	settleFrames     = 20 // ~667ms virtual timeline per scene so 120-260ms UI animations settle
+	shotWidth    = 2560
+	shotHeight   = 1600
+	shotScale    = float32(2.0) // 1280x800 DIPs @ 200% Retina scaling
+	shotFPS      = 30.0
+	warmupFrames = 6
+	settleFrames = 20 // ~667ms virtual timeline per scene so 120-260ms UI animations settle
 )
 
 // headlessHost implements app.WindowHost without creating an OS window or touching %APPDATA%.
@@ -68,7 +68,7 @@ func (h *headlessHost) ShowInFolder(string)                           {}
 func (h *headlessHost) TrashFile(string) error                        { return nil }
 func (h *headlessHost) ToggleFullScreen()                             {}
 func (h *headlessHost) IsFullScreen() bool                            { return false }
-func (h *headlessHost) SetWindowTheme(app.ThemeMode, bool)              {}
+func (h *headlessHost) SetWindowTheme(app.ThemeMode, bool)            {}
 func (h *headlessHost) IsFileAssociated() bool                        { return false }
 func (h *headlessHost) RegisterFileAssociations() error               { return nil }
 func (h *headlessHost) UnregisterFileAssociations() error             { return nil }
@@ -356,12 +356,12 @@ func makeScenesForLang(langCode string, includePureCanvas bool, album string) []
 				}
 				rui.Annotations.Items = []editor.Annotation{
 					{
-						Kind:   editor.AnnotateMosaic,
-						X0:     0.06,
-						Y0:     0.72,
-						X1:     0.27,
-						Y1:     0.90,
-						Width:  0.008,
+						Kind:        editor.AnnotateMosaic,
+						X0:          0.06,
+						Y0:          0.72,
+						X1:          0.27,
+						Y1:          0.90,
+						Width:       0.008,
 						MosaicShape: editor.MosaicShapeRect,
 						MosaicMode:  editor.MosaicPixelate,
 					},
@@ -646,6 +646,52 @@ func captureSettings(outDir, lang string) error {
 	return nil
 }
 
+// capturePureControls uses actual pointer/keyboard input to show transient chrome.
+func capturePureControls(wd, outDir, lang string) error {
+	host := &headlessHost{}
+	st := app.NewState(host)
+	st.SettingsPath = ""
+	st.Settings = app.DefaultSettings()
+	st.Settings.Language = lang
+	st.Settings.ThemeMode = app.ThemeDark
+	st.ApplySettings()
+	if err := st.OpenPath(filepath.Join(wd, "testdata", "samples", "01_polar_lights_5k.jpg")); err != nil {
+		return err
+	}
+	waitForActiveAsset(st, host, false, 8*time.Second)
+	st.SetPureCanvas(true)
+	view := appUI.NewAppUI(st)
+	defer st.Cache.Clear()
+	defer view.ReleaseResources()
+	const width, height = shotWidth / shotScale, shotHeight / shotScale
+	tt := ui.NewTester(view.View, int(width), int(height))
+	tt.SetDark(true)
+	tt.SetLocale(lang)
+	tt.SetScale(shotScale)
+	settle := func() {
+		host.Drain()
+		tt.Frame()
+		tt.Advance(350 * time.Millisecond)
+		tt.Frame()
+	}
+	settle()
+	tt.Move(width-36, height/2)
+	settle()
+	if err := saveOpaquePNG(filepath.Join(outDir, lang[:2], "pure-navigation.png"), tt.Image()); err != nil {
+		return err
+	}
+	tt.Key(0, ui.KeyI)
+	if !st.PureInspectorOpen {
+		return fmt.Errorf("could not open Pure Canvas Inspector")
+	}
+	host.waitQuiet(400*time.Millisecond, 150*time.Millisecond, 3*time.Second)
+	tt.Move(width/2, height-30)
+	settle()
+	host.waitQuiet(300*time.Millisecond, 150*time.Millisecond, 2*time.Second)
+	settle()
+	return saveOpaquePNG(filepath.Join(outDir, lang[:2], "pure-inspector.png"), tt.Image())
+}
+
 func captureScreenshots(wd, outDir string) error {
 	file, err := os.CreateTemp("", "aicsiy-*.cbz")
 	if err != nil {
@@ -670,6 +716,9 @@ func captureScreenshots(wd, outDir string) error {
 		if err := renderPass(wd, outDir, lang, false, makeLightScenesForLang(lang)); err != nil {
 			return fmt.Errorf("%s light pass failed: %w", lang, err)
 		}
+		if err := capturePureControls(wd, outDir, lang); err != nil {
+			return err
+		}
 		if err := captureSettings(outDir, lang); err != nil {
 			return fmt.Errorf("%s settings: %w", lang, err)
 		}
@@ -679,6 +728,7 @@ func captureScreenshots(wd, outDir string) error {
 
 func main() {
 	outDir := flag.String("out", "", "output directory for raw 2560x1600 PNG screenshots")
+	pureOnly := flag.Bool("pure-only", false, "capture only the Pure Canvas controls")
 	flag.Parse()
 	if *outDir == "" {
 		log.Fatal("usage: gen_screenshots.go -out <dir>")
@@ -709,6 +759,14 @@ func main() {
 	}
 	time.Sleep(250 * time.Millisecond)
 
+	if *pureOnly {
+		for _, lang := range []string{"en", "zh-Hans"} {
+			if err := capturePureControls(wd, *outDir, lang); err != nil {
+				log.Fatal(err)
+			}
+		}
+		return
+	}
 	if err := captureScreenshots(wd, *outDir); err != nil {
 		log.Fatal(err)
 	}

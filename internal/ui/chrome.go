@@ -75,6 +75,7 @@ type ChromeState struct {
 	wakeRequested     bool
 	pureTopHot        bool
 	pureBottomHot     bool
+	pureNavSide       int // -1 at the left reveal zone; +1 at the right.
 	alpha             float32
 }
 
@@ -90,7 +91,16 @@ func (a *AppUI) handleStagePointerMove(ev myui.InputEvent, winW, winH float32) b
 	if st.PureCanvas {
 		newBottom := py >= winH-76
 		newTop := (py <= 54 && px >= winW-168) || (px >= winW-148 && py <= 56)
-		changed := newBottom != cs.pureBottomHot || newTop != cs.pureTopHot
+		side := 0
+		if !newBottom && !newTop && py >= winH/2-44 && py <= winH/2+44 && st.Mode == app.ModeInspect && st.Playlist.Len() > 1 && !a.pureControlsBlocked() {
+			if px >= 0 && px <= 72 {
+				side = -1
+			} else if !st.PureInspectorOpen && px >= winW-72 && px <= winW {
+				side = 1
+			}
+		}
+		changed := newBottom != cs.pureBottomHot || newTop != cs.pureTopHot || side != cs.pureNavSide
+		cs.pureNavSide = side
 		cs.pureBottomHot = newBottom
 		cs.pureTopHot = newTop
 		return changed
@@ -149,10 +159,12 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 			if !root.Hovered() {
 				cs.pureTopHot = false
 				cs.pureBottomHot = false
+				cs.pureNavSide = 0
 			}
 		} else {
 			cs.pureTopHot = false
 			cs.pureBottomHot = false
+			cs.pureNavSide = 0
 		}
 		cs.wasInspectActive = false
 		cs.wasBlocked = false
@@ -172,6 +184,7 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 
 	cs.pureTopHot = false
 	cs.pureBottomHot = false
+	cs.pureNavSide = 0
 	if !cs.wasInspectActive || cs.lastActivity.IsZero() {
 		cs.wasInspectActive = true
 		cs.wasBlocked = false
